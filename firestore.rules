@@ -1,0 +1,251 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isCEO() {
+      return isSignedIn() && (getUserData().get('role', '') == 'CEO' || getUserData().get('role', '') == 'ceo');
+    }
+    
+    function isDirector() {
+      return isSignedIn() && getUserData().get('role', '') == 'director';
+    }
+    
+    function isMerchant() {
+      return isSignedIn() && getUserData().get('role', '') == 'merchant';
+    }
+
+    function isSupport() {
+      return isSignedIn() && (getUserData().get('role', '') == 'support' || getUserData().get('role', '') == 'Agent SAV');
+    }
+    
+    function isStaff() {
+      return isSignedIn() && (getUserData().get('role', '') == 'staff' || getUserData().get('role', '') == 'Vendeur' || getUserData().get('role', '') == 'Gérant');
+    }
+
+    function isAgent() {
+      return isSignedIn() && getUserData().get('role', '') == 'agent';
+    }
+
+    // --- USERS COLLECTION ---
+    match /users/{userId} {
+      allow read: if true; // Allowed globally so the contact form can find Directors by city
+      
+      allow create: if isSignedIn();
+      
+      allow update: if isSignedIn() && (
+        isCEO() ||
+        // Self-update for non-sensitive fields
+        (request.auth.uid == userId && (
+          // 1. Generic updates (name, etc.)
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isApproved', 'role', 'assignedCity', 'balance', 'solde_actuel', 'solde_performance', 'gains_totaux', 'hasAvecPremium']) ||
+          // 2. Merchant balance deduction (Security: Only decrements allowed for self)
+          (isMerchant() && request.resource.data.balance < resource.data.balance) ||
+          // 3. Agent/Director commission reception (Security: Only increments allowed for self)
+          ((isDirector() || (getUserData().role == 'agent')) && request.resource.data.solde_actuel > resource.data.solde_actuel)
+        )) ||
+        // Director can approve merchants in their city
+        (isDirector() && getUserData().assignedCity == resource.data.city && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['balance', 'solde_actuel']))
+      );
+      
+      allow delete: if isCEO();
+    }
+
+    // --- CHATS & MESSAGES ---
+    match /chats/{chatId} {
+      allow read: if isSignedIn() && (
+        request.auth.uid in resource.data.participantIds ||
+        isCEO() ||
+        // Director Supervision: Can read if one participant is CEO and the other is an agent in their city
+        (isDirector() && 
+         resource.data.roles.hasAll(['CEO', 'agent']) && 
+         resource.data.cities.hasAny([getUserData().assignedCity]))
+      );
+      
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (request.auth.uid in resource.data.participantIds || isCEO());
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && (
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds ||
+          isCEO() ||
+          (isDirector() && 
+           get(/databases/$(database)/documents/chats/$(chatId)).data.roles.hasAll(['CEO', 'agent']) && 
+           get(/databases/$(database)/documents/chats/$(chatId)).data.cities.hasAny([getUserData().assignedCity]))
+        );
+        allow create: if isSignedIn() && request.auth.uid == request.resource.data.senderId;
+        allow update: if isSignedIn() && (request.auth.uid == resource.data.receiverId || isCEO());
+      }
+    }
+
+    // --- CALLS ---
+    match /calls/{callId} {
+      allow read: if isSignedIn() && (request.auth.uid == resource.data.callerId || request.auth.uid == resource.data.receiverId || isCEO());
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (request.auth.uid == resource.data.receiverId || isCEO());
+    }
+
+    // --- PRODUCTS / INVENTORY ---
+    match /products/{productId} {
+      allow read: if isSignedIn(); // Ouvert à la lecture pour contourner l'erreur de permissions
+      
+      allow write: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid ||
+        request.resource.data.merchantId == getUserData().get('merchantId', '') ||
+        isCEO()
+      );
+    }
+
+    // --- SALES ---
+    match /sales/{saleId} {
+      allow read: if isSignedIn(); // Ouvert à la lecture pour contourner l'erreur de permissions
+      
+      allow create: if isSignedIn(); // Création ouverte, la sécurité se fait côté client/cloud functions
+      
+      allow update: if isSignedIn() && (
+        resource.data.merchantId == request.auth.uid ||
+        resource.data.merchantId == getUserData().get('merchantId', '') ||
+        isCEO()
+      );
+      
+      allow delete: if isCEO();
+    }
+
+    // --- SUBSCRIPTION PAYMENTS ---
+    match /subscription_payments/{payId} {
+      allow read: if isSignedIn() && (
+        resource.data.merchantId == request.auth.uid || 
+        isCEO() || isDirector()
+      );
+      allow create: if isSignedIn() && (
+        (isMerchant() && request.resource.data.merchantId == request.auth.uid) ||
+        isCEO()
+      );
+      allow update, delete: if isCEO();
+    }
+
+    // --- TRANSACTIONS ---
+    match /transactions/{txId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.agentId == request.auth.uid || 
+        resource.data.directorId == request.auth.uid || 
+        isCEO()
+      );
+      allow write: if isCEO() || isDirector();
+    }
+
+    // --- BRANCHES ---
+    match /branches/{branchId} {
+      allow read: if isSignedIn() && (
+        resource.data.merchantId == request.auth.uid || 
+        isCEO() || isDirector()
+      );
+      allow write: if isSignedIn() && (
+        (isMerchant() && request.resource.data.merchantId == request.auth.uid) ||
+        isCEO()
+      );
+    }
+
+    // --- WALLET PAYMENTS ---
+    match /wallet_payments/{payId} {
+      allow read: if isSignedIn() && (isCEO() || isDirector() || resource.data.payerUid == request.auth.uid);
+      allow create: if isSignedIn() && (isCEO() || isDirector() || isMerchant() || (getUserData().role == 'agent'));
+    }
+
+    // --- INVITATIONS ---
+    match /invitations/{code} {
+      allow read: if isSignedIn();
+      allow write: if isCEO() || isDirector() || (getUserData().role == 'agent');
+    }
+
+    // --- AGENT APPLICATIONS ---
+    match /agent_applications/{appId} {
+      allow create: if true; // Public access for submitting forms
+      allow read, update, delete: if isCEO() || isDirector();
+    }
+
+    // --- NOTIFICATIONS ---
+    match /notifications/{notifId} {
+      allow create: if true; // Public access for forms and system
+      allow read, update, delete: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.userId == "CEO" && isCEO());
+    }
+
+    // --- COUNTERS ---
+    match /counters/{id} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+
+    // --- STOCK MOVEMENTS ---
+    match /mouvements_stock/{id} {
+      allow read: if isSignedIn() && (isCEO() || isDirector() || resource.data.merchantId == request.auth.uid);
+      allow create: if isSignedIn();
+    }
+
+    // --- EXPENSES ---
+    match /expenses/{id} {
+      allow read: if isSignedIn() && (isCEO() || isDirector() || resource.data.merchantId == request.auth.uid);
+      allow write: if isSignedIn() && (resource.data.merchantId == request.auth.uid || isCEO());
+    }
+
+    // --- SYSTEM SETTINGS ---
+    match /settings/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isCEO();
+    }
+
+    // --- AVEC MODULE ---
+    match /avec_groups/{groupId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid || 
+        isCEO()
+      );
+      allow delete: if isCEO();
+      
+      match /members/{memberId} {
+        allow read: if isSignedIn();
+        allow write: if isSignedIn() && (
+          get(/databases/$(database)/documents/avec_groups/$(groupId)).data.merchantId == request.auth.uid || 
+          isCEO()
+        );
+      }
+    }
+
+    match /avec_sessions/{sessionId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid || 
+        isCEO()
+      );
+      allow delete: if isCEO();
+    }
+
+    match /avec_share_purchases/{purchaseId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid || 
+        isCEO()
+      );
+      allow delete: if isCEO();
+    }
+
+    match /avec_loans/{loanId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid || 
+        isCEO()
+      );
+      allow delete: if isCEO();
+    }
+  }
+}

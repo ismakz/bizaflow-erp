@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+:root {
+  --primary-color: #14B8A6;
+  --gold-accent: #F59E0B;
+  --sidebar-bg: #0A192F;
+  --text-main: #f1f5f9;
+  --bg-color: #0A192F;
+  --card-bg: #112240;
+  --border-color: rgba(30, 58, 138, 0.2);
+  --text-muted: #94a3b8;
+  --success: #10b981;
+  --danger: #ef4444;
+  --warning: #f59e0b;
+}
+
+.light-mode {
+  --sidebar-bg: #F8FAFC;
+  --text-main: #1E293B;
+  --bg-color: #FFFFFF;
+  --card-bg: #F1F5F9;
+  --border-color: rgba(203, 213, 225, 0.5);
+  --text-muted: #64748b;
+}
+
+.high-contrast-mode {
+  --sidebar-bg: #000000;
+  --text-main: #FFFFFF;
+  --bg-color: #000000;
+  --card-bg: #000000;
+  --border-color: #FFFFFF;
+  --text-muted: #FFFF00; /* Yellow for muted text in high contrast */
+  --primary-color: #00FF00; /* Neon green for visibility */
+}
+
+
+@theme {
+  --color-primary: var(--primary-color);
+  --color-secondary: var(--secondary-color);
+  --color-background: var(--bg-color);
+  --color-card: var(--card-bg);
+  --color-text-main: var(--text-main);
+  --color-text-muted: var(--text-muted);
+  --color-border: var(--border-color);
+
+  --font-sans: 'Inter', var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    background-color: var(--bg-color);
+    color: var(--text-main);
+    @apply font-sans;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  @keyframes chartFlow {
+    0% {
+      stroke-dashoffset: 200;
+      opacity: 0;
+    }
+
+    100% {
+      stroke-dashoffset: 0;
+      opacity: 1;
+    }
+  }
+
+  .animate-chart-flow {
+    stroke-dasharray: 200;
+    animation: chartFlow 2s ease-out forwards;
+  }
+  @keyframes pulse-slow {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  .animate-pulse-slow {
+    animation: pulse-slow 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+}
+
+/* Custom Scrollbar for a premium look */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-color);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--card-bg);
+  border-radius: 10px;
+  border: 2px solid var(--bg-color);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #14B8A6;
+  box-shadow: 0 0 10px #14B8A6, 0 0 5px #14B8A6;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg font-semibold cursor-pointer transition-all duration-300 text-sm;
+  }
+
+  .btn-primary {
+    @apply bg-primary text-white hover:opacity-90;
+  }
+
+  .btn-accent {
+    @apply bg-secondary text-primary hover:opacity-90;
+  }
+
+  .btn-outline {
+    @apply bg-transparent border border-border text-text-main hover:bg-gray-50;
+  }
+}

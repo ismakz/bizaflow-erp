@@ -35,6 +35,35 @@ service cloud.firestore {
       return isSignedIn() && getUserData().get('role', '') == 'agent';
     }
 
+    // --- SCHOOL HELPERS ---
+    function isSchoolBusiness() {
+      return isSignedIn() && (
+        getUserData().get('businessType', '') == 'school' ||
+        getUserData().get('schoolId', '') != ''
+      );
+    }
+
+    function schoolId() {
+      return getUserData().get('schoolId', '');
+    }
+
+    function isSchoolStaff() {
+      // roles are stored canonical lowercase for school staff in this project
+      return isSchoolBusiness() && (
+        getUserData().get('role', '') in [
+          'admin_ecole',
+          'comptable',
+          'directeur',
+          'proviseur adjoint',
+          'secrétaire',
+          'préfet des études',
+          'coordinateur',
+          'enseignant',
+          'surveillant'
+        ]
+      );
+    }
+
     // --- USERS COLLECTION ---
     match /users/{userId} {
       allow read: if true; // Allowed globally so the contact form can find Directors by city
@@ -138,9 +167,48 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid ||
         resource.data.agentId == request.auth.uid || 
         resource.data.directorId == request.auth.uid || 
-        isCEO()
+        isCEO() ||
+        // School accounting: read by same school staff
+        (isSchoolStaff() && resource.data.schoolId == schoolId())
       );
-      allow write: if isCEO() || isDirector();
+      allow create: if (isCEO() || isDirector()) || (isSchoolStaff() && request.resource.data.schoolId == schoolId());
+      allow update, delete: if isCEO() || isDirector();
+    }
+
+    // --- SCHOOL: STUDENTS ---
+    match /students/{studentId} {
+      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow create: if isSchoolStaff() && request.resource.data.schoolId == schoolId();
+      allow update: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow delete: if isSchoolStaff() && resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
+    }
+
+    // --- SCHOOL: CLASSES ---
+    match /school_classes/{classId} {
+      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
+    }
+
+    // --- SCHOOL: SUBJECTS / PERIODS / FEES CONFIG ---
+    match /school_subjects/{id} {
+      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
+    }
+
+    match /academic_periods/{id} {
+      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
+    }
+
+    match /fees_types/{id} {
+      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
+    }
+
+    match /fees_payments/{id} {
+      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
+      allow create: if isSchoolStaff() && request.resource.data.schoolId == schoolId();
+      allow update, delete: if isSchoolStaff() && resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
     }
 
     // --- BRANCHES ---

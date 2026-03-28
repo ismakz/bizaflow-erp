@@ -17,7 +17,6 @@ export default function ProfilePage() {
     const [businessName, setBusinessName] = useState("");
     const [email, setEmail] = useState("");
     const [phone, setPhone] = useState("");
-    const [province, setProvince] = useState("");
     const [isSaving, setIsSaving] = useState(false);
     const [copied, setCopied] = useState(false);
     const [message, setMessage] = useState({ type: "", text: "" });
@@ -29,7 +28,6 @@ export default function ProfilePage() {
             setBusinessName(profile.businessName || "");
             setEmail(profile.email || "");
             setPhone(profile.phone || "");
-            setProvince((profile as any)?.province || "");
         }
     }, [profile]);
 
@@ -73,8 +71,7 @@ export default function ProfilePage() {
                 name,
                 businessName,
                 email,
-                phone,
-                province: province?.trim?.() || ""
+                phone
             });
             setMessage({ type: "success", text: t('profile_updated_toast') });
         } catch (err: any) {
@@ -247,21 +244,6 @@ export default function ProfilePage() {
                                     />
                                 </div>
                             </div>
-
-                            {(profile as any)?.businessType === 'school' && (
-                                <div className="space-y-2">
-                                    <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                                        Province (pour impression Smart ID)
-                                    </label>
-                                    <input
-                                        type="text"
-                                        value={province}
-                                        onChange={(e) => setProvince(e.target.value)}
-                                        className="w-full bg-[#0A192F] border border-blue-900/50 rounded-xl px-4 py-3.5 text-white font-bold outline-none focus:border-[#FF8C00] transition-all"
-                                        placeholder="Ex: Nord-Kivu"
-                                    />
-                                </div>
-                            )}
                         </div>
 
                         <div className="pt-4">

@@ -11,7 +11,8 @@ import { useTranslation } from "@/lib/i18n-context";
 import LanguageSelector from "@/components/LanguageSelector";
 import { useTheme } from "@/lib/theme-context";
 import { getCurrentLocation } from "@/lib/geo-utils";
-import { Store, Factory, GraduationCap, Users, Calculator } from "lucide-react";
+import { Store, Factory, GraduationCap, Users, Calculator, ShoppingCart, Landmark } from "lucide-react";
+import { PLAN_PRICES } from "@/lib/firebase";
 
 function RegisterContent() {
     const router = useRouter();
@@ -30,7 +31,7 @@ function RegisterContent() {
     const [province, setProvince] = useState("Nord-Kivu");
     const [city, setCity] = useState("Goma");
     const [authError, setAuthError] = useState<any>("");
-    const [businessType, setBusinessType] = useState<'standard' | 'business' | 'industry' | 'school' | 'avec'>('standard');
+    const [businessType, setBusinessType] = useState<'standard' | 'business' | 'supermarket' | 'industry' | 'school' | 'avec' | 'microfinance'>('standard');
 
     const PROVINCES = Object.keys(LOCATIONS[country] || {});
     const CITIES = LOCATIONS[country]?.[province] || [];
@@ -187,6 +188,21 @@ function RegisterContent() {
                     }
 
                     // FORCED STABILIZATION: Use resolved UID
+                    // Plan dérivé : 'production' map vers 'industry' pour la cohérence interne
+                    const resolvedPlanKey = businessType === 'school'
+                        ? 'school'
+                        : businessType === 'avec'
+                            ? 'avec'
+                            : businessType === 'supermarket'
+                                ? 'supermarket'
+                                : businessType === 'microfinance'
+                                    ? 'microfinance'
+                                    : businessType === 'industry'
+                                        ? 'industry'
+                                        : businessType === 'business'
+                                            ? 'business'
+                                            : 'standard';
+
                     profileData.recruitedBy = resolvedAgentUid;
                     profileData.agentId = resolvedAgentUid;
                     profileData.code_parrain = rawRefId;
@@ -194,6 +210,9 @@ function RegisterContent() {
                     profileData.subscriptionStatus = 'unpaid';
                     profileData.branchCount = branchCount;
                     profileData.businessType = businessType;
+                    // Nécessaire pour getMerchantPlan() et le calcul des commissions parrain
+                    profileData.plan_type = resolvedPlanKey;
+                    profileData.selectedPlan = resolvedPlanKey;
                 }
             }
 
@@ -361,58 +380,127 @@ function RegisterContent() {
                                 </div>
                             ) : (
                                 <>
-                                    <label className="block text-sm font-medium mb-1 text-gray-300">Choisissez votre Pack</label>
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                                        <div 
-                                            onClick={() => setBusinessType('standard')}
-                                            className={`relative p-4 rounded-xl border-2 cursor-pointer transition-all ${businessType === 'standard' ? 'border-blue-400 bg-blue-400/10 shadow-[0_0_15px_rgba(96,165,250,0.15)]' : 'border-blue-900/50 bg-[#0A192F] hover:border-blue-700/50'}`}
-                                        >
-                                            <div className="flex items-center gap-2 mb-1">
-                                                <Calculator size={18} className={businessType === 'standard' ? 'text-blue-400' : 'text-gray-400'} />
-                                                <h3 className={`font-bold ${businessType === 'standard' ? 'text-blue-400' : 'text-gray-300'}`}>Standard</h3>
-                                            </div>
-                                            <p className="text-[10px] text-gray-500 leading-tight min-h-[30px]">Micro-vendeurs, Gestion de caisse</p>
-                                        </div>
-                                        <div 
-                                            onClick={() => setBusinessType('business')}
-                                            className={`relative p-4 rounded-xl border-2 cursor-pointer transition-all ${businessType === 'business' ? 'border-[#14B8A6] bg-[#14B8A6]/10 shadow-[0_0_15px_rgba(20,184,166,0.15)]' : 'border-blue-900/50 bg-[#0A192F] hover:border-blue-700/50'}`}
-                                        >
-                                            <div className="flex items-center gap-2 mb-1">
-                                                <Store size={18} className={businessType === 'business' ? 'text-[#14B8A6]' : 'text-gray-400'} />
-                                                <h3 className={`font-bold ${businessType === 'business' ? 'text-[#14B8A6]' : 'text-gray-300'}`}>Business</h3>
-                                            </div>
-                                            <p className="text-[10px] text-gray-500 leading-tight min-h-[30px]">Boutiques, Magasins, Commerce général</p>
-                                        </div>
-                                        <div 
-                                            onClick={() => setBusinessType('industry')}
-                                            className={`relative p-4 rounded-xl border-2 cursor-pointer transition-all ${businessType === 'industry' ? 'border-purple-500 bg-purple-500/10 shadow-[0_0_15px_rgba(168,85,247,0.15)]' : 'border-blue-900/50 bg-[#0A192F] hover:border-blue-700/50'}`}
-                                        >
-                                            <div className="flex items-center gap-2 mb-1">
-                                                <Factory size={18} className={businessType === 'industry' ? 'text-purple-400' : 'text-gray-400'} />
-                                                <h3 className={`font-bold ${businessType === 'industry' ? 'text-purple-400' : 'text-gray-300'}`}>Industry</h3>
-                                            </div>
-                                            <p className="text-[10px] text-gray-500 leading-tight min-h-[30px]">Unités de production, Transformation</p>
-                                        </div>
-                                        <div 
-                                            onClick={() => setBusinessType('school')}
-                                            className={`relative p-4 rounded-xl border-2 cursor-pointer transition-all ${businessType === 'school' ? 'border-[#F59E0B] bg-[#F59E0B]/10 shadow-[0_0_15px_rgba(245,158,11,0.15)]' : 'border-blue-900/50 bg-[#0A192F] hover:border-blue-700/50'}`}
-                                        >
-                                            <div className="flex items-center gap-2 mb-1">
-                                                <GraduationCap size={18} className={businessType === 'school' ? 'text-[#F59E0B]' : 'text-gray-400'} />
-                                                <h3 className={`font-bold ${businessType === 'school' ? 'text-[#F59E0B]' : 'text-gray-300'}`}>Scolaire</h3>
-                                            </div>
-                                            <p className="text-[10px] text-gray-500 leading-tight min-h-[30px]">Écoles, 50$ / mois</p>
-                                        </div>
-                                        <div 
-                                            onClick={() => setBusinessType('avec')}
-                                            className={`relative p-4 rounded-xl border-2 cursor-pointer transition-all ${businessType === 'avec' ? 'border-green-500 bg-green-500/10 shadow-[0_0_15px_rgba(34,197,94,0.15)]' : 'border-blue-900/50 bg-[#0A192F] hover:border-blue-700/50'}`}
-                                        >
-                                            <div className="flex items-center gap-2 mb-1">
-                                                <Users size={18} className={businessType === 'avec' ? 'text-green-500' : 'text-gray-400'} />
-                                                <h3 className={`font-bold ${businessType === 'avec' ? 'text-green-500' : 'text-gray-300'}`}>AVEC</h3>
-                                            </div>
-                                            <p className="text-[10px] text-gray-500 leading-tight min-h-[30px]">Gestion des groupes d'épargne</p>
-                                        </div>
+                                    <label className="block text-sm font-bold mb-3 text-gray-300 uppercase tracking-wider text-[11px]">
+                                        Choisissez votre Pack
+                                    </label>
+
+                                    {/* Grille 7 plans */}
+                                    <div className="grid grid-cols-1 gap-2">
+                                        {([
+                                            {
+                                                type: 'standard',
+                                                icon: <Calculator size={16} />,
+                                                label: 'Standard',
+                                                sub: 'Commerce de détail · boutique unique',
+                                                price: PLAN_PRICES.standard,
+                                                active: 'border-blue-400 bg-blue-400/10 text-blue-400',
+                                                iconActive: 'text-blue-400',
+                                            },
+                                            {
+                                                type: 'business',
+                                                icon: <Store size={16} />,
+                                                label: 'Business',
+                                                sub: 'PME · import-export · vente en gros',
+                                                price: PLAN_PRICES.business,
+                                                active: 'border-teal-400 bg-teal-400/10 text-teal-300',
+                                                iconActive: 'text-teal-400',
+                                            },
+                                            {
+                                                type: 'supermarket',
+                                                icon: <ShoppingCart size={16} />,
+                                                label: 'Supermarket',
+                                                sub: 'Supermarchés · grandes alimentations',
+                                                price: PLAN_PRICES.supermarket,
+                                                active: 'border-emerald-400 bg-emerald-400/10 text-emerald-300',
+                                                iconActive: 'text-emerald-400',
+                                            },
+                                            {
+                                                type: 'industry',
+                                                icon: <Factory size={16} />,
+                                                label: 'Industry',
+                                                sub: 'Usines · production · matières premières',
+                                                price: PLAN_PRICES.industry,
+                                                active: 'border-purple-400 bg-purple-400/10 text-purple-300',
+                                                iconActive: 'text-purple-400',
+                                            },
+                                            {
+                                                type: 'school',
+                                                icon: <GraduationCap size={16} />,
+                                                label: 'École',
+                                                sub: 'Établissements scolaires · ERP éducatif',
+                                                price: PLAN_PRICES.school,
+                                                active: 'border-amber-400 bg-amber-400/10 text-amber-300',
+                                                iconActive: 'text-amber-400',
+                                            },
+                                            {
+                                                type: 'avec',
+                                                icon: <Users size={16} />,
+                                                label: 'AVEC',
+                                                sub: 'Coopératives · épargne & crédit solidaire',
+                                                price: PLAN_PRICES.avec,
+                                                active: 'border-green-400 bg-green-400/10 text-green-300',
+                                                iconActive: 'text-green-400',
+                                            },
+                                            {
+                                                type: 'microfinance',
+                                                icon: <Landmark size={16} />,
+                                                label: 'Microfinance',
+                                                sub: 'IMF · banques communautaires · COBAC/BCC',
+                                                price: PLAN_PRICES.microfinance,
+                                                active: 'border-amber-400 bg-amber-900/30 text-amber-300',
+                                                iconActive: 'text-amber-400',
+                                                premium: true,
+                                            },
+                                        ] as const).map(opt => {
+                                            const isSel = businessType === opt.type;
+                                            return (
+                                                <div
+                                                    key={opt.type}
+                                                    onClick={() => setBusinessType(opt.type as typeof businessType)}
+                                                    className={`relative flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition-all ${
+                                                        isSel
+                                                            ? opt.active
+                                                            : 'border-blue-900/50 bg-[#0A192F] text-gray-400 hover:border-blue-700/50'
+                                                    }`}
+                                                >
+                                                                    {/* Badge ★ Elite pour Microfinance */}
+                                                    {('premium' in opt && opt.premium) && (
+                                                        <span className="absolute -top-2 right-3 bg-amber-900/80 border border-amber-500/50 text-amber-300 text-[7px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full">
+                                                            ★ Elite
+                                                        </span>
+                                                    )}
+
+                                                    {/* Icône */}
+                                                    <span className={`shrink-0 p-1.5 rounded-lg ${isSel ? 'bg-white/10' : 'bg-slate-800'} ${isSel ? opt.iconActive : 'text-slate-500'}`}>
+                                                        {opt.icon}
+                                                    </span>
+
+                                                    {/* Texte */}
+                                                    <div className="min-w-0 flex-1">
+                                                        <p className="text-[11px] font-black uppercase tracking-wide leading-tight">{opt.label}</p>
+                                                        <p className="text-[9px] opacity-60 truncate leading-tight mt-0.5">{opt.sub}</p>
+                                                    </div>
+
+                                                    {/* Prix + commission */}
+                                                    <div className="text-right shrink-0">
+                                                        <p className={`text-[11px] font-black ${isSel ? '' : 'text-slate-600'}`}>
+                                                            ${opt.price}<span className="text-[8px] opacity-60">/mois</span>
+                                                        </p>
+                                                        <p className="text-[8px] text-amber-500/70 font-semibold">
+                                                            Commission : ${(opt.price * 0.05).toFixed(2)}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {/* Note commission parrainage */}
+                                    <div className="mt-3 p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[9px] text-amber-300/80 font-semibold leading-relaxed">
+                                        💰 <strong className="text-amber-300">Commission parrainage :</strong> l&apos;agent parrain reçoit{' '}
+                                        <strong className="text-amber-300">5 %</strong> du premier paiement —{' '}
+                                        et <strong className="text-amber-300">5 %</strong> au directeur de ville si désigné.
+                                        Valable pour tous les 7 plans sans exception.
                                     </div>
                                 </>
                             )}

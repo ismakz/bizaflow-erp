@@ -57,7 +57,6 @@ export default function ContentManager() {
         if (profile?.role?.toUpperCase() !== 'CEO') return;
         setSaving(true);
         try {
-            console.log("Saving marketing settings to Firestore...");
             const cleanGallery = gallery.map(item => ({
                 ...item,
                 lien_externe: item.type === 'image' ? "" : (item.lien_externe || "")
@@ -69,8 +68,7 @@ export default function ContentManager() {
                 hero: heroData,
                 updatedAt: new Date(),
             }, { merge: true });
-            
-            console.log("Settings saved successfully.");
+
             alert("Contenu mis à jour avec succès.");
         } catch (err: any) {
             console.error("🚨 FIRESTORE SAVE ERROR:", err);
@@ -85,7 +83,6 @@ export default function ContentManager() {
         if (!file) return;
 
         try {
-            console.log(`Starting upload for gallery item ${id}: ${file.name}`);
             setUploading(id);
             setUploadStatus("Initialisation...");
             setProgress(0);
@@ -105,7 +102,6 @@ export default function ContentManager() {
                 setUploadStatus("Compression...");
                 try {
                     uploadBlob = await compressImage(file);
-                    console.log(`Image compressed: ${file.size} -> ${uploadBlob.size}`);
                 } catch (compressErr) {
                     console.error("Compression failed:", compressErr);
                 }
@@ -115,7 +111,6 @@ export default function ContentManager() {
             const fileName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-0.]/g, '_')}`;
             const storageRef = ref(storage, `${folder}/${fileName}`);
             
-            console.log(`Uploading to: ${storageRef.fullPath}`);
             const uploadTask = uploadBytesResumable(storageRef, uploadBlob);
 
             uploadTask.on('state_changed', 
@@ -136,7 +131,6 @@ export default function ContentManager() {
                     setUploadStatus("Finalisation...");
                     try {
                         const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
-                        console.log("Upload complete. URL:", downloadURL);
                         
                         setGallery(prev => prev.map(item => item.id === id ? {
                             ...item,
@@ -168,7 +162,6 @@ export default function ContentManager() {
 
     const handleHeroUpload = async (file: File) => {
         try {
-            console.log(`Starting Hero background upload: ${file.name}`);
             setUploading('hero_bg');
             setUploadStatus("Initialisation...");
             setProgress(0);
@@ -177,7 +170,6 @@ export default function ContentManager() {
             setUploadStatus("Compression...");
             try {
                 uploadBlob = await compressImage(file);
-                console.log(`Hero image compressed: ${file.size} -> ${uploadBlob.size}`);
             } catch (compressErr) {
                 console.error("Compression failed:", compressErr);
             }
@@ -186,7 +178,6 @@ export default function ContentManager() {
             const fileName = `${Date.now()}_hero_${file.name.replace(/[^a-zA-Z0-0.]/g, '_')}`;
             const storageRef = ref(storage, `hero/${fileName}`);
             
-            console.log(`Uploading Hero to: ${storageRef.fullPath}`);
             const uploadTask = uploadBytesResumable(storageRef, uploadBlob);
 
             uploadTask.on('state_changed', 
@@ -204,7 +195,6 @@ export default function ContentManager() {
                     setUploadStatus("Finalisation...");
                     try {
                         const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
-                        console.log("Hero upload complete. URL:", downloadURL);
                         
                         setHeroData(prev => ({ ...prev, bg_image: downloadURL }));
                         setUploading(null);

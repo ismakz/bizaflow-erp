@@ -23,6 +23,65 @@ service cloud.firestore {
       return isSignedIn() && getUserData().get('role', '') == 'merchant';
     }
 
+    /** Propriétaire d’établissement (commerce ou institution MF alias admin_mf). */
+    function isMerchantOrAdminMf() {
+      let r = getUserData().get('role', '');
+      return r == 'merchant' || r.lower() == 'admin_mf';
+    }
+
+    function hrStaffMerchantId() {
+      return getUserData().get('merchantId', '');
+    }
+    function hrRoleStr() {
+      return getUserData().get('hrInstitutionRole', '');
+    }
+    function hrIsOwnerOfInstitution(institutionId) {
+      return isSignedIn() && isMerchantOrAdminMf() && request.auth.uid == institutionId;
+    }
+    function hrIsStaffOfInstitution(institutionId) {
+      return isSignedIn()
+        && getUserData().get('role', '').lower() == 'staff'
+        && hrStaffMerchantId() == institutionId;
+    }
+    function hrCanReadInstitution(institutionId) {
+      return hrIsOwnerOfInstitution(institutionId)
+        || (hrIsStaffOfInstitution(institutionId)
+          && (hrRoleStr() == 'hr_manager' || hrRoleStr() == 'accountant'));
+    }
+    function hrCanWriteEmployees(institutionId) {
+      return hrIsOwnerOfInstitution(institutionId)
+        || (hrIsStaffOfInstitution(institutionId) && hrRoleStr() == 'hr_manager');
+    }
+    function hrCanWritePayrollRuns(institutionId) {
+      return hrIsOwnerOfInstitution(institutionId)
+        || (hrIsStaffOfInstitution(institutionId)
+          && (hrRoleStr() == 'hr_manager' || hrRoleStr() == 'accountant'));
+    }
+    function hrCanCreateAdvance(institutionId) {
+      return hrCanWriteEmployees(institutionId);
+    }
+    function hrCanUpdateAdvance(institutionId) {
+      return hrIsOwnerOfInstitution(institutionId)
+        || (hrIsStaffOfInstitution(institutionId)
+          && (hrRoleStr() == 'hr_manager' || hrRoleStr() == 'accountant'));
+    }
+
+    /** Portail employé : `companyId` ou repli sur `hrInstitutionId`. */
+    function hrPortalCompanyId() {
+      let c = getUserData().get('companyId', '');
+      return c != '' ? c : getUserData().get('hrInstitutionId', '');
+    }
+    function hrPortalEmployeeLinked() {
+      return isSignedIn()
+        && getUserData().get('role', '').lower() == 'employee'
+        && getUserData().get('hrEmployeeId', '') != ''
+        && hrPortalCompanyId() != '';
+    }
+    function hrPortalEmployeeIdMatches(employeeId) {
+      return hrPortalEmployeeLinked()
+        && getUserData().get('hrEmployeeId', '') == employeeId;
+    }
+
     function isSupport() {
       return isSignedIn() && (getUserData().get('role', '') == 'support' || getUserData().get('role', '') == 'Agent SAV');
     }
@@ -35,33 +94,348 @@ service cloud.firestore {
       return isSignedIn() && getUserData().get('role', '') == 'agent';
     }
 
-    // --- SCHOOL HELPERS ---
-    function isSchoolBusiness() {
+    function microfinanceStaffMerchantId() {
+      return getUserData().get('merchantId', '');
+    }
+    function microfinanceRoleStr() {
+      return getUserData().get('microfinanceRole', '');
+    }
+    function mfMicrofinanceSuspendedUser() {
+      return getUserData().get('microfinanceSuspended', false) == true;
+    }
+    function mfStaffLinked(institutionId) {
+      return getUserData().get('role', '') == 'staff'
+        && microfinanceStaffMerchantId() == institutionId
+        && microfinanceRoleStr() != '';
+    }
+    function mfIsMfOwner(institutionId) {
+      return request.auth.uid == institutionId;
+    }
+    /** Accès lecture MF (membres, comptes, transactions…) — personnel actif + propriétaire. */
+    function mfActiveMfCaller(institutionId) {
+      return isCEO() || mfIsMfOwner(institutionId)
+        || (mfStaffLinked(institutionId) && !mfMicrofinanceSuspendedUser());
+    }
+    function mfIsAgencyManager() {
+      return microfinanceRoleStr() == 'mf_agency_manager';
+    }
+    function mfIsCreditOfficer() {
+      return microfinanceRoleStr() == 'mf_credit_officer';
+    }
+    function mfIsTeller() {
+      return microfinanceRoleStr() == 'mf_teller';
+    }
+    function mfIsAuditor() {
+      return microfinanceRoleStr() == 'mf_auditor';
+    }
+    function mfIsAccountant() {
+      return microfinanceRoleStr() == 'mf_accountant';
+    }
+    function mfPortalMemberDocId() {
+      return getUserData().get('mfPortalMemberId', '');
+    }
+    function mfIsPortalMemberUser() {
+      return getUserData().get('role', '') == 'staff'
+        && microfinanceRoleStr() == 'mf_member_portal'
+        && mfPortalMemberDocId() != ''
+        && getUserData().get('merchantId', '') != ''
+        && !mfMicrofinanceSuspendedUser();
+    }
+    /** Création / mise à jour dossiers membres & comptes (pas guichetier seul). */
+    function mfWritesOrgDossiers(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId) && (mfIsAgencyManager() || mfIsCreditOfficer()));
+    }
+    /** Lecture dossiers crédit & échéanciers (pas guichetier). */
+    function mfReadsLoanPortfolio(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId)
+          && (mfIsAgencyManager() || mfIsCreditOfficer() || mfIsAuditor() || mfIsAccountant()));
+    }
+    /** Création / mise à jour prêts (direction, gérant, agent crédit). */
+    function mfWritesLoans(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId) && (mfIsAgencyManager() || mfIsCreditOfficer()));
+    }
+    /** Compteurs de séquences — propriétaire + gérant uniquement. */
+    function mfCounterWriter(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId) && mfIsAgencyManager());
+    }
+    /** Clôture EOD — propriétaire + gérant. */
+    function mfEodWriter(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId) && mfIsAgencyManager());
+    }
+    function canAuthorizeMicrofinanceKyc(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId) && mfIsAgencyManager());
+    }
+    /** Lecture d'une transaction MF : tout le personnel sauf guichetier (qui ne voit que ses propres opérations). */
+    function mfReadsMfTransactionDoc() {
+      let iid = resource.data.institutionId;
+      return isCEO()
+        || mfIsMfOwner(iid)
+        || (
+          mfActiveMfCaller(iid)
+          && (
+            !mfIsTeller()
+            || resource.data.cashierId == request.auth.uid
+          )
+        )
+        || (
+          mfIsPortalMemberUser()
+          && resource.data.memberId == mfPortalMemberDocId()
+          && resource.data.institutionId == getUserData().get('merchantId', '')
+        );
+    }
+    /** Journal d’audit guichet (`audit_logs`) — même périmètre que les transactions brutes. */
+    function mfReadsMfAuditLogDoc() {
+      let iid = resource.data.institutionId;
+      return isCEO()
+        || mfIsMfOwner(iid)
+        || (
+          mfActiveMfCaller(iid)
+          && (
+            !mfIsTeller()
+            || resource.data.agentUid == request.auth.uid
+          )
+        );
+    }
+    /** Grand livre & clôtures EOD : pas le guichetier. */
+    function mfReadsAccountingAndEod(institutionId) {
+      return mfIsMfOwner(institutionId) || isCEO()
+        || (mfActiveMfCaller(institutionId) && !mfIsTeller());
+    }
+
+    function canManageGlobalExchangeRate() {
       return isSignedIn() && (
-        getUserData().get('businessType', '') == 'school' ||
-        getUserData().get('schoolId', '') != ''
+        isCEO() ||
+        isMerchant() ||
+        isDirector() ||
+        getUserData().get('role', '') == 'admin_ecole' ||
+        getUserData().get('role', '') == 'comptable'
       );
     }
 
-    function schoolId() {
-      return getUserData().get('schoolId', '');
+    // --- APP SETTINGS (taux de change / devise locale, document global_finance) ---
+    match /app_settings/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && docId == 'global_finance' && canManageGlobalExchangeRate();
+      allow delete: if false;
     }
 
-    function isSchoolStaff() {
-      // roles are stored canonical lowercase for school staff in this project
-      return isSchoolBusiness() && (
-        getUserData().get('role', '') in [
-          'admin_ecole',
-          'comptable',
-          'directeur',
-          'proviseur adjoint',
-          'secrétaire',
-          'préfet des études',
-          'coordinateur',
-          'enseignant',
-          'surveillant'
-        ]
+    // --- HR — employés (institutionId = UID propriétaire merchant / admin_mf) ---
+    match /employees/{employeeId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.institutionId)
+        || (
+          hrPortalEmployeeIdMatches(employeeId)
+          && resource.data.institutionId == hrPortalCompanyId()
+        )
       );
+      allow create: if isSignedIn() && hrCanWriteEmployees(request.resource.data.institutionId)
+        && request.resource.data.keys().hasAll(['institutionId', 'fullName', 'jobRole', 'employmentStatus', 'baseSalaryMonthly']);
+      allow update: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+      allow delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId);
+
+      match /payroll_history/{histId} {
+        allow read: if isSignedIn() && (
+          hrCanReadInstitution(
+            get(/databases/$(database)/documents/employees/$(employeeId)).data.institutionId
+          )
+          || (
+            hrPortalEmployeeIdMatches(employeeId)
+            && get(/databases/$(database)/documents/employees/$(employeeId)).data.institutionId
+              == hrPortalCompanyId()
+          )
+        );
+        allow create: if isSignedIn() && hrCanWritePayrollRuns(
+          get(/databases/$(database)/documents/employees/$(employeeId)).data.institutionId
+        );
+        allow update, delete: if false;
+      }
+    }
+
+    match /hr_departments/{deptId} {
+      allow read: if isSignedIn() && hrCanReadInstitution(resource.data.institutionId);
+      allow create: if isSignedIn() && hrCanWriteEmployees(request.resource.data.institutionId)
+        && request.resource.data.keys().hasAll(['institutionId', 'name']);
+      allow update, delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+    }
+
+    match /hr_payroll_runs/{runId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.institutionId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.institutionId == hrPortalCompanyId()
+          && resource.data.status == 'paid'
+          && resource.data.get('paidLineEmployeeIds', []).hasAny([getUserData().get('hrEmployeeId', '')])
+        )
+      );
+      allow create: if isSignedIn() && hrCanWritePayrollRuns(request.resource.data.institutionId)
+        && request.resource.data.keys().hasAll(['institutionId', 'period', 'status', 'lines']);
+      allow update, delete: if isSignedIn() && hrCanWritePayrollRuns(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+    }
+
+    /** Paramètres fiscaux / sociaux paie — un document par institution (id = institutionId). */
+    match /hr_payroll_settings/{settingsId} {
+      allow read: if isSignedIn() && hrCanReadInstitution(settingsId);
+      allow create, update: if isSignedIn() && hrIsOwnerOfInstitution(settingsId)
+        && request.resource.data.institutionId == settingsId
+        && request.resource.data.keys().hasAll([
+          'institutionId', 'taxRateIpr', 'socialRateEmployee', 'socialRateEmployer', 'cnssMaxContributableMonthly'
+        ]);
+      allow delete: if false;
+    }
+
+    /** Intégrations paie (webhook sortant banque / ERP) — id = institutionId. */
+    match /hr_payroll_integration/{instId} {
+      allow read: if isSignedIn() && hrCanReadInstitution(instId);
+      allow create, update, delete: if isSignedIn() && hrIsOwnerOfInstitution(instId);
+    }
+
+    /** Audit RH — append-only ; lecture propriétaire institution uniquement. */
+    match /hr_audit_logs/{logId} {
+      allow read: if isSignedIn() && hrIsOwnerOfInstitution(resource.data.institutionId);
+      allow create: if isSignedIn()
+        && request.resource.data.actorUid == request.auth.uid
+        && (
+          hrCanWriteEmployees(request.resource.data.institutionId)
+          || hrCanWritePayrollRuns(request.resource.data.institutionId)
+        )
+        && request.resource.data.keys().hasAll([
+          'institutionId', 'actorUid', 'action', 'targetType', 'targetId', 'summary'
+        ]);
+      allow update, delete: if false;
+    }
+
+    match /hr_salary_advances/{advId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.institutionId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.institutionId == hrPortalCompanyId()
+          && resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+        )
+      );
+      allow create: if isSignedIn() && hrCanCreateAdvance(request.resource.data.institutionId)
+        && request.resource.data.keys().hasAll(['institutionId', 'employeeId', 'employeeName', 'amount', 'status']);
+      allow update: if isSignedIn() && hrCanUpdateAdvance(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+      allow delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId);
+    }
+
+    match /hr_attendance/{attId} {
+      allow read: if isSignedIn() && hrCanReadInstitution(resource.data.institutionId);
+      allow create: if isSignedIn() && hrCanWriteEmployees(request.resource.data.institutionId)
+        && request.resource.data.keys().hasAll(['institutionId', 'employeeId', 'date', 'status']);
+      allow update, delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+    }
+
+    match /hr_leave_requests/{reqId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.institutionId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.institutionId == hrPortalCompanyId()
+          && resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+        )
+      );
+      allow create: if isSignedIn() && (
+        (
+          hrCanWriteEmployees(request.resource.data.institutionId)
+          && request.resource.data.keys().hasAll([
+            'institutionId', 'employeeId', 'employeeName', 'leaveType', 'startDate', 'endDate', 'status'
+          ])
+        )
+        || (
+          hrPortalEmployeeLinked()
+          && request.resource.data.institutionId == hrPortalCompanyId()
+          && request.resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+          && request.resource.data.status == 'pending_manager'
+          && request.resource.data.keys().hasAll([
+            'institutionId', 'employeeId', 'employeeName', 'leaveType', 'startDate', 'endDate', 'status'
+          ])
+        )
+      );
+      allow update: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+      allow delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId);
+    }
+
+    match /hr_employee_profile_requests/{reqId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.institutionId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.institutionId == hrPortalCompanyId()
+          && resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+        )
+      );
+      allow create: if isSignedIn()
+        && hrPortalEmployeeLinked()
+        && request.resource.data.institutionId == hrPortalCompanyId()
+        && request.resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+        && request.resource.data.status == 'pending_hr'
+        && request.resource.data.keys().hasAll(['institutionId', 'employeeId', 'status']);
+      allow update: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId
+        && request.resource.data.employeeId == resource.data.employeeId;
+      allow delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId);
+    }
+
+    match /hr_employee_loans/{loanId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.institutionId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.institutionId == hrPortalCompanyId()
+          && resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+        )
+      );
+      allow create: if isSignedIn() && hrCanWriteEmployees(request.resource.data.institutionId)
+        && request.resource.data.keys().hasAll([
+          'institutionId', 'employeeId', 'employeeName', 'principal', 'annualRatePercent',
+          'durationMonths', 'startPeriod', 'status', 'installments'
+        ]);
+      allow update, delete: if isSignedIn() && hrCanWriteEmployees(resource.data.institutionId)
+        && request.resource.data.institutionId == resource.data.institutionId;
+    }
+
+    match /company_announcements/{annId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.companyId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.companyId == hrPortalCompanyId()
+        )
+      );
+      allow create: if isSignedIn() && hrCanWriteEmployees(request.resource.data.companyId)
+        && request.resource.data.keys().hasAll(['companyId', 'title', 'body']);
+      allow update, delete: if isSignedIn() && hrCanWriteEmployees(resource.data.companyId)
+        && request.resource.data.companyId == resource.data.companyId;
+    }
+
+    match /employee_documents/{docId} {
+      allow read: if isSignedIn() && (
+        hrCanReadInstitution(resource.data.companyId)
+        || (
+          hrPortalEmployeeLinked()
+          && resource.data.companyId == hrPortalCompanyId()
+          && resource.data.employeeId == getUserData().get('hrEmployeeId', '')
+        )
+      );
+      allow create: if isSignedIn() && hrCanWriteEmployees(request.resource.data.companyId)
+        && request.resource.data.keys().hasAll(['companyId', 'employeeId', 'label']);
+      allow update, delete: if isSignedIn() && hrCanWriteEmployees(resource.data.companyId)
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.employeeId == resource.data.employeeId;
     }
 
     // --- USERS COLLECTION ---
@@ -75,14 +449,49 @@ service cloud.firestore {
         // Self-update for non-sensitive fields
         (request.auth.uid == userId && (
           // 1. Generic updates (name, etc.)
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isApproved', 'role', 'assignedCity', 'balance', 'solde_actuel', 'solde_performance', 'gains_totaux', 'hasAvecPremium']) ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isApproved', 'role', 'assignedCity', 'balance', 'solde_actuel', 'solde_performance', 'gains_totaux', 'hasAvecPremium', 'hrEmployeeId', 'hrInstitutionId', 'companyId']) ||
           // 2. Merchant balance deduction (Security: Only decrements allowed for self)
           (isMerchant() && request.resource.data.balance < resource.data.balance) ||
           // 3. Agent/Director commission reception (Security: Only increments allowed for self)
           ((isDirector() || (getUserData().role == 'agent')) && request.resource.data.solde_actuel > resource.data.solde_actuel)
         )) ||
+        // ADMIN_ECOLE, préfet des études ou secrétaire : classes / matières enseignants (même établissement)
+        (
+          (
+            getUserData().get('role', '').lower() == 'admin_ecole' ||
+            request.auth.token.role == 'ADMIN_ECOLE' ||
+            request.auth.token.role == 'admin_ecole' ||
+            getUserData().get('role', '').lower() == 'préfet des études' ||
+            isSecretary()
+          ) &&
+          getUserData().get('schoolId', '') != '' &&
+          resource.data.get('schoolId', '') == getUserData().get('schoolId', '') &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignedClasses', 'assignedSubjects', 'updatedAt'])
+        ) ||
         // Director can approve merchants in their city
-        (isDirector() && getUserData().assignedCity == resource.data.city && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['balance', 'solde_actuel']))
+        (isDirector() && getUserData().assignedCity == resource.data.city && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['balance', 'solde_actuel'])) ||
+        // Propriétaire : rôle RH institutionnel sur un membre du personnel (staff lié)
+        (
+          isMerchantOrAdminMf() &&
+          resource.data.get('merchantId', '') == request.auth.uid &&
+          request.auth.uid != userId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hrInstitutionRole', 'updatedAt'])
+        ) ||
+        // Propriétaire : lier un compte portail employé à une fiche `employees/{hrEmployeeId}`
+        (
+          isMerchantOrAdminMf() &&
+          request.auth.uid != userId &&
+          request.resource.data.get('role', '').lower() == 'employee' &&
+          request.resource.data.get('hrInstitutionId', '') == request.auth.uid &&
+          (resource.data.get('hrInstitutionId', '') == ''
+            || resource.data.get('hrInstitutionId', '') == request.auth.uid) &&
+          request.resource.data.get('hrEmployeeId', '') != '' &&
+          (request.resource.data.get('companyId', '') == ''
+            || request.resource.data.get('companyId', '') == request.auth.uid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'hrEmployeeId', 'hrInstitutionId', 'companyId', 'role', 'name', 'email', 'phone', 'status', 'updatedAt'
+          ])
+        )
       );
       
       allow delete: if isCEO();
@@ -120,6 +529,24 @@ service cloud.firestore {
       allow read: if isSignedIn() && (request.auth.uid == resource.data.callerId || request.auth.uid == resource.data.receiverId || isCEO());
       allow create: if isSignedIn();
       allow update: if isSignedIn() && (request.auth.uid == resource.data.receiverId || isCEO());
+    }
+
+    // --- PROMOTIONS (Ads Hub — portail membre MF, par institution) ---
+    match /promotions/{promoId} {
+      allow read: if isSignedIn() && resource != null && (
+        resource.data.institutionId == request.auth.uid ||
+        resource.data.institutionId == getUserData().get('merchantId', '') ||
+        (hrPortalEmployeeLinked() && resource.data.institutionId == hrPortalCompanyId()) ||
+        isCEO()
+      );
+      allow create: if isSignedIn() && isMerchantOrAdminMf()
+        && request.resource.data.institutionId == request.auth.uid
+        && request.resource.data.keys().hasAll(['institutionId', 'title', 'imageUrl', 'linkUrl', 'startsAt', 'endsAt']);
+      allow update: if isSignedIn() && isMerchantOrAdminMf()
+        && resource.data.institutionId == request.auth.uid
+        && request.resource.data.institutionId == resource.data.institutionId;
+      allow delete: if isSignedIn() && isMerchantOrAdminMf()
+        && resource.data.institutionId == request.auth.uid;
     }
 
     // --- PRODUCTS / INVENTORY ---
@@ -167,54 +594,17 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid ||
         resource.data.agentId == request.auth.uid || 
         resource.data.directorId == request.auth.uid || 
-        isCEO() ||
-        // School accounting: read by same school staff
-        (isSchoolStaff() && resource.data.schoolId == schoolId())
+        isCEO()
       );
-      allow create: if (isCEO() || isDirector()) || (isSchoolStaff() && request.resource.data.schoolId == schoolId());
-      allow update, delete: if isCEO() || isDirector();
-    }
-
-    // --- SCHOOL: STUDENTS ---
-    match /students/{studentId} {
-      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow create: if isSchoolStaff() && request.resource.data.schoolId == schoolId();
-      allow update: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow delete: if isSchoolStaff() && resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
-    }
-
-    // --- SCHOOL: CLASSES ---
-    match /school_classes/{classId} {
-      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
-    }
-
-    // --- SCHOOL: SUBJECTS / PERIODS / FEES CONFIG ---
-    match /school_subjects/{id} {
-      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
-    }
-
-    match /academic_periods/{id} {
-      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
-    }
-
-    match /fees_types/{id} {
-      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow create, update, delete: if isSchoolStaff() && request.resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
-    }
-
-    match /fees_payments/{id} {
-      allow read: if isSchoolStaff() && resource.data.schoolId == schoolId();
-      allow create: if isSchoolStaff() && request.resource.data.schoolId == schoolId();
-      allow update, delete: if isSchoolStaff() && resource.data.schoolId == schoolId() && getUserData().get('role', '') == 'admin_ecole';
+      allow write: if isCEO() || isDirector();
     }
 
     // --- BRANCHES ---
     match /branches/{branchId} {
       allow read: if isSignedIn() && (
-        resource.data.merchantId == request.auth.uid || 
+        resource.data.merchantId == request.auth.uid ||
+        // Le staff de la succursale peut lire son propre document (taux de change, etc.)
+        getUserData().get('branchId', '') == branchId ||
         isCEO() || isDirector()
       );
       allow write: if isSignedIn() && (
@@ -238,6 +628,12 @@ service cloud.firestore {
     // --- AGENT APPLICATIONS ---
     match /agent_applications/{appId} {
       allow create: if true; // Public access for submitting forms
+      allow read, update, delete: if isCEO() || isDirector();
+    }
+
+    // --- LANDING: demandes de démo (lead capture, sans auth) ---
+    match /landing_demo_requests/{id} {
+      allow create: if true;
       allow read, update, delete: if isCEO() || isDirector();
     }
 
@@ -269,6 +665,26 @@ service cloud.firestore {
     match /settings/{docId} {
       allow read: if isSignedIn();
       allow write: if isCEO();
+    }
+
+    // --- POS SESSIONS (Plan Supermarket — Multi-caisses) ---
+    // Seuls le marchand propriétaire et ses caissiers peuvent lire/créer/modifier.
+    // La fermeture (update status closed) est autorisée par le caissier ou le marchand.
+    match /pos_sessions/{sessionId} {
+      allow read: if isSignedIn() && (
+        isCEO() ||
+        resource.data.merchantId == request.auth.uid ||
+        resource.data.cashierId == request.auth.uid
+      );
+      allow create: if isSignedIn() && (
+        isMerchant() || isStaff()
+      ) && request.resource.data.merchantId != null;
+      allow update: if isSignedIn() && (
+        resource.data.merchantId == request.auth.uid ||
+        resource.data.cashierId == request.auth.uid ||
+        isCEO()
+      );
+      allow delete: if isCEO();
     }
 
     // --- AVEC MODULE ---
@@ -310,10 +726,713 @@ service cloud.firestore {
     match /avec_loans/{loanId} {
       allow read: if isSignedIn();
       allow create, update: if isSignedIn() && (
-        request.resource.data.merchantId == request.auth.uid || 
+        request.resource.data.merchantId == request.auth.uid ||
         isCEO()
       );
       allow delete: if isCEO();
+    }
+
+    match /avec_fines/{fineId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid ||
+        isCEO()
+      );
+      allow delete: if isCEO();
+    }
+
+    match /avec_social_collections/{collectionId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && (
+        request.resource.data.merchantId == request.auth.uid ||
+        isCEO()
+      );
+      allow delete: if isCEO();
+    }
+
+    // --- SCHOOL: students, fees, transactions, grades (schoolId or user.schoolId for staff) ---
+    function isSchoolMember(schoolId) {
+      return request.auth.uid == schoolId || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolId', '') == schoolId;
+    }
+    function roleLower() {
+      return (request.auth.token.role != null ? request.auth.token.role : getUserData().get('role', '')).lower();
+    }
+    function isAdminEcole() {
+      return isSignedIn() && (roleLower() == 'admin_ecole' || roleLower() == 'admin ecole');
+    }
+    
+    function isComptable() {
+      return isSignedIn() && roleLower() == 'comptable';
+    }
+    
+    function isSecretary() {
+      // Accept both accented and non-accented variants.
+      return isSignedIn() && (roleLower() == 'secrétaire' || roleLower() == 'secretaire');
+    }
+
+    /** Préfet des études + secrétaire : emploi du temps, règles de délibération. */
+    function canEditSchoolPrefetSecretaryShared() {
+      return isSignedIn() && (
+        roleLower() == 'préfet des études' ||
+        isSecretary()
+      );
+    }
+    /** Direction / établissement marchand « école » : lecture synthèses financières (paiements, dépenses, budget). */
+    function canReadDirectionFinanceReports() {
+      return isSignedIn() && (
+        roleLower() == 'directeur' ||
+        roleLower() == 'proviseur adjoint' ||
+        roleLower() == 'préfet des études' ||
+        (isMerchant() && getUserData().get('businessType', '') == 'school')
+      );
+    }
+    function isTeacher() {
+      return isSignedIn() && (roleLower() == 'enseignant' || roleLower() == 'titulaire');
+    }
+    function teacherAssignedSubjects() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('assignedSubjects', []);
+    }
+    function teacherAssignedClasses() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('assignedClasses', []);
+    }
+
+    // Portail parent (Firebase Auth custom token : claims role=parent, studentId=…)
+    function isParentPortalUser() {
+      return request.auth != null && request.auth.token.role == 'parent';
+    }
+    function parentPortalStudentId() {
+      return request.auth.token.studentId;
+    }
+    function parentReadsOwnMirror(studentDocId) {
+      return isParentPortalUser() && parentPortalStudentId() == studentDocId;
+    }
+
+    match /students/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Integrity: teachers cannot create/update/delete student records.
+      allow create: if isSignedIn() && !isTeacher() && isSchoolMember(request.resource.data.schoolId);
+      // Regular updates (name, class, fees...) by non-teacher school members.
+      // exemptedFees field: only COMPTABLE or ADMIN_ECOLE may write it.
+      allow update: if isSignedIn() && !isTeacher() && (resource != null && isSchoolMember(resource.data.schoolId)) && (
+        // If the update does NOT touch exemptedFees, any non-teacher staff can proceed.
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['exemptedFees']) ||
+        // If exemptedFees is being changed, require COMPTABLE or ADMIN_ECOLE.
+        isComptable() || isAdminEcole()
+      );
+      allow delete: if isSignedIn() && !isTeacher() && (resource != null && isSchoolMember(resource.data.schoolId));
+
+      // Miroir portail parent — lecture uniquement si token parent avec le même studentId (pas de list)
+      match /public_parent_mirror/{docId} {
+        allow get: if parentReadsOwnMirror(id);
+        allow list: if false;
+        allow create, update, delete: if isSignedIn() && !isTeacher()
+          && exists(/databases/$(database)/documents/students/$(id))
+          && isSchoolMember(get(/databases/$(database)/documents/students/$(id)).data.schoolId);
+      }
+    }
+
+    // Index matricule → élève : pas de lecture client (vérification côté serveur Admin SDK uniquement)
+    match /parent_portal_index/{key} {
+      allow get: if false;
+      allow list: if false;
+      allow create, update: if isSignedIn() && !isTeacher()
+        && request.resource.data.studentId is string
+        && request.resource.data.schoolId is string
+        && request.resource.data.phoneHash is string
+        && isSchoolMember(request.resource.data.schoolId);
+      allow delete: if isSignedIn() && !isTeacher()
+        && resource != null
+        && isSchoolMember(resource.data.schoolId);
+    }
+    match /fees_types/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // School configuration: teachers read-only
+      allow create: if isSignedIn() && (isAdminEcole() || isComptable()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isComptable()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    match /fees_payments/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Teachers read-only
+      allow create: if isSignedIn() && (isAdminEcole() || isComptable()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isComptable()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    match /school_transactions/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Finance writes are restricted to ADMIN_ECOLE + COMPTABLE.
+      allow create: if isSignedIn() && (isAdminEcole() || isComptable()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isComptable()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+
+    // --- SCHOOL: payments (Encaissements) ---
+    match /payments/{id} {
+      // Secretary, finance staff, and Direction / Admin / school merchant can READ.
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId)) && (isSecretary() || isComptable() || isAdminEcole() || canReadDirectionFinanceReports());
+
+      // Only COMPTABLE can record (create) a payment transaction.
+      allow create: if isSignedIn()
+        && isComptable()
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.studentId is string
+        && request.resource.data.schoolId is string
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.category is string
+        && request.resource.data.date is timestamp
+        && request.resource.data.recordedBy is string;
+
+      // Only COMPTABLE can update an existing payment.
+      allow update: if isSignedIn()
+        && isComptable()
+        && (resource != null && isSchoolMember(resource.data.schoolId))
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.schoolId == resource.data.schoolId
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.category is string
+        && request.resource.data.date is timestamp
+        && request.resource.data.recordedBy is string;
+
+      // Only COMPTABLE can delete an existing payment.
+      allow delete: if isSignedIn()
+        && isComptable()
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    // --- SCHOOL EXPENSES (dépenses) ---
+    // ONLY COMPTABLE and ADMIN_ECOLE can see and manage expenses. Secretary is excluded.
+    match /expenses/{id} {
+      allow read: if isSignedIn()
+        && (resource != null && isSchoolMember(resource.data.schoolId))
+        && (isComptable() || isAdminEcole() || canReadDirectionFinanceReports());
+      allow create: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.keys().hasAll(['schoolId', 'amount', 'category', 'date'])
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0;
+      allow update: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow delete: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+
+    // --- SCHOOL BUDGET SETTINGS (taux d’insolvabilité global par établissement, id = schoolId) ---
+    match /school_budget_settings/{schoolId} {
+      allow read: if isSignedIn()
+        && isSchoolMember(schoolId)
+        && (isSecretary() || isComptable() || isAdminEcole() || canReadDirectionFinanceReports());
+      allow create, update: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && isSchoolMember(schoolId)
+        && request.resource.data.schoolId == schoolId
+        && request.resource.data.insolvencyRate is number
+        && request.resource.data.insolvencyRate >= 0
+        && request.resource.data.insolvencyRate <= 100;
+      allow delete: if false;
+    }
+
+    // --- SCHOOL BUDGETS (prévisionnel par période) ---
+    match /school_budgets/{id} {
+      allow read: if isSignedIn()
+        && (resource != null && isSchoolMember(resource.data.schoolId))
+        && (isSecretary() || isComptable() || isAdminEcole() || canReadDirectionFinanceReports());
+      allow create: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.keys().hasAll(['schoolId', 'label', 'periodStart', 'periodEnd'])
+        && request.resource.data.label is string
+        && request.resource.data.label.size() > 0
+        && request.resource.data.periodStart is timestamp
+        && request.resource.data.periodEnd is timestamp;
+      allow update: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow delete: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+
+    // --- FEE TYPES (motifs de frais scolaires) ---
+    match /fee_types/{id} {
+      // All school members can read fee types (secretary needs them to select motifs when collecting)
+      allow read: if isSignedIn() && (
+        (resource != null && isSchoolMember(resource.data.schoolId)) ||
+        isAdminEcole()
+      );
+      // Only COMPTABLE or ADMIN_ECOLE can create a fee type
+      allow create: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.keys().hasAll(['schoolId', 'name', 'amount'])
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0;
+      // Only COMPTABLE or ADMIN_ECOLE can update
+      allow update: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Only COMPTABLE or ADMIN_ECOLE can delete
+      allow delete: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+
+    match /grades/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // ADMIN_ECOLE can write grades for their school
+      allow create: if isSignedIn() && isSchoolMember(request.resource.data.schoolId) && (isAdminEcole() || !isTeacher());
+      // Teachers can update only within their scope (assignedClasses + assignedSubjects)
+      allow update: if isSignedIn() && (resource != null) && isSchoolMember(resource.data.schoolId) && (
+        isAdminEcole() ||
+        (
+          isTeacher() &&
+          teacherAssignedClasses().hasAny([request.resource.data.className]) &&
+          // subjectId optional support
+          (!request.resource.data.keys().hasAny(['subjectId']) || teacherAssignedSubjects().hasAny([request.resource.data.subjectId])) &&
+          // Lock: teacher cannot write when period is validated
+          (
+            !exists(/databases/$(database)/documents/period_status/$(resource.data.schoolId + "__" + resource.data.className + "__" + resource.data.period)) ||
+            get(/databases/$(database)/documents/period_status/$(resource.data.schoolId + "__" + resource.data.className + "__" + resource.data.period)).data.isValidated != true
+          ) &&
+          // enforce that the grade map contains only allowed subjects (keys)
+          request.resource.data.subjectGrades.keys().hasOnly(teacherAssignedSubjects())
+        )
+      );
+      // Teachers cannot delete grade records
+      allow delete: if isSignedIn() && (resource != null) && isSchoolMember(resource.data.schoolId) && isAdminEcole();
+    }
+
+    // --- PERIOD STATUS (lock/unlock per class & period) ---
+    match /period_status/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create, update, delete: if isSignedIn() && isAdminEcole() && (
+        (resource == null && isSchoolMember(request.resource.data.schoolId)) ||
+        (resource != null && isSchoolMember(resource.data.schoolId))
+      );
+    }
+
+    // --- SCHOOL: classes, subjects, periods (for bulletins UI) ---
+    match /school_classes/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Pedagogical structure writes: ADMIN_ECOLE + SECRETAIRE
+      allow create: if isSignedIn() && (isAdminEcole() || isSecretary()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isSecretary()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    match /school_subjects/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Pedagogical subject writes: ADMIN_ECOLE + SECRETAIRE
+      allow create: if isSignedIn() && (isAdminEcole() || isSecretary()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isSecretary()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    
+    // --- Pedagogical custom structures (cycles / niveaux) ---
+    match /school_pedagogical_structures/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create: if isSignedIn() && (isAdminEcole() || isSecretary()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isSecretary()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    
+    match /school_structure_subjects/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create: if isSignedIn() && (isAdminEcole() || isSecretary()) && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (isAdminEcole() || isSecretary()) && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+    match /school_periods/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      // Write restricted to ADMIN_ECOLE only (teachers read-only)
+      allow create: if isSignedIn() && isAdminEcole() && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && isAdminEcole() && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+
+    // --- EMPLOI DU TEMPS (créneaux par classe / enseignant) ---
+    match /school_timetable_slots/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create: if isSignedIn() && (canEditSchoolPrefetSecretaryShared() || isAdminEcole())
+        && request.resource.data.keys().hasAll(['schoolId', 'schoolYear', 'dayOfWeek', 'startTime', 'endTime', 'classId', 'teacherId'])
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.schoolId is string
+        && request.resource.data.schoolYear is string
+        && request.resource.data.dayOfWeek is int
+        && request.resource.data.dayOfWeek >= 1 && request.resource.data.dayOfWeek <= 7
+        && request.resource.data.startTime is string
+        && request.resource.data.endTime is string
+        && request.resource.data.classId is string
+        && request.resource.data.teacherId is string;
+      allow update: if isSignedIn() && (canEditSchoolPrefetSecretaryShared() || isAdminEcole())
+        && resource != null && isSchoolMember(resource.data.schoolId)
+        && request.resource.data.schoolId == resource.data.schoolId;
+      allow delete: if isSignedIn() && (canEditSchoolPrefetSecretaryShared() || isAdminEcole()) && resource != null && isSchoolMember(resource.data.schoolId);
+    }
+
+    // --- DÉLIBÉRATION (critères passage / redoublement + seuils paiement) — doc id = schoolId ---
+    match /school_deliberation_settings/{schoolId} {
+      allow read: if isSignedIn() && isSchoolMember(schoolId);
+      allow create, update: if isSignedIn() && canEditSchoolPrefetSecretaryShared()
+        && isSchoolMember(schoolId)
+        && request.resource.data.schoolId == schoolId
+        && request.resource.data.keys().hasAll([
+          'schoolId',
+          'minAverageToPromote',
+          'minSubjectPassingGrade',
+          'maxSubjectFailsForPromotion',
+          'minAmountPaidForDeliberation',
+          'requireZeroBalanceForDeliberation',
+          'minAverageForSecondSessionChance'
+        ])
+        && request.resource.data.minAverageToPromote is number
+        && request.resource.data.minSubjectPassingGrade is number
+        && request.resource.data.maxSubjectFailsForPromotion is number
+        && request.resource.data.minAmountPaidForDeliberation is number
+        && request.resource.data.requireZeroBalanceForDeliberation is bool
+        && request.resource.data.minAverageForSecondSessionChance is number;
+      allow delete: if false;
+    }
+
+    function canEditStudentDeliberationOutcomeDoc() {
+      return canEditSchoolPrefetSecretaryShared() || isAdminEcole();
+    }
+
+    function isValidDeliberationOutcomeString(v) {
+      return v == 'promotion_direct'
+        || v == 'second_session_pending'
+        || v == 'repeat_after_second_session'
+        || v == 'repeat_direct';
+    }
+
+    // --- RÉSULTATS FINS D’ANNÉE (délibération par élève : calcul auto + dérogation) ---
+    match /student_deliberation_outcomes/{docId} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create: if isSignedIn() && canEditStudentDeliberationOutcomeDoc()
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.schoolId is string
+        && request.resource.data.schoolYear is string
+        && request.resource.data.studentId is string
+        && isValidDeliberationOutcomeString(request.resource.data.outcome)
+        && isValidDeliberationOutcomeString(request.resource.data.computedOutcome)
+        && request.resource.data.useManualOverride is bool;
+      allow update: if isSignedIn() && canEditStudentDeliberationOutcomeDoc()
+        && resource != null && isSchoolMember(resource.data.schoolId)
+        && request.resource.data.schoolId == resource.data.schoolId
+        && request.resource.data.schoolYear == resource.data.schoolYear
+        && request.resource.data.studentId == resource.data.studentId
+        && isValidDeliberationOutcomeString(request.resource.data.outcome)
+        && isValidDeliberationOutcomeString(request.resource.data.computedOutcome)
+        && request.resource.data.useManualOverride is bool;
+      allow delete: if isSignedIn() && canEditStudentDeliberationOutcomeDoc()
+        && resource != null && isSchoolMember(resource.data.schoolId);
+    }
+
+    // --- NOTES DEUXIÈME SESSION (par élève / année) ---
+    match /grades_second_session/{docId} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create, update: if isSignedIn() && canEditStudentDeliberationOutcomeDoc()
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.schoolId is string
+        && request.resource.data.schoolYear is string
+        && request.resource.data.studentId is string
+        && request.resource.data.subjectGrades is map;
+      allow delete: if isSignedIn() && canEditStudentDeliberationOutcomeDoc()
+        && resource != null && isSchoolMember(resource.data.schoolId);
+    }
+
+    // --- ATTENDANCE (présences scolaires) ---
+    match /attendance/{id} {
+      allow read: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+      allow create: if isSignedIn() && isSchoolMember(request.resource.data.schoolId);
+      allow update, delete: if isSignedIn() && (resource != null && isSchoolMember(resource.data.schoolId));
+    }
+
+    // --- PRÉSENCES ENSEIGNANTS ---
+    match /teacher_presence/{id} {
+      // Lecture : enseignant lit ses propres records ; responsables lisent tout l'établissement.
+      allow read: if isSignedIn()
+        && resource != null
+        && isSchoolMember(resource.data.schoolId)
+        && (
+          request.auth.uid == resource.data.teacherId ||
+          isAdminEcole() ||
+          canEditSchoolPrefetSecretaryShared() ||
+          roleLower() == 'directeur' ||
+          roleLower() == 'proviseur adjoint' ||
+          roleLower() == 'surveillant'
+        );
+
+      // Création : enseignant crée ses propres events cours ; responsables/surveillant créent arrivée/départ.
+      allow create: if isSignedIn()
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.keys().hasAll(['schoolId', 'teacherId', 'date', 'eventType', 'timestamp'])
+        && (
+          request.auth.uid == request.resource.data.teacherId ||
+          isAdminEcole() ||
+          canEditSchoolPrefetSecretaryShared() ||
+          roleLower() == 'surveillant'
+        );
+
+      // Les records sont immuables — pas de modification ni suppression.
+      allow update, delete: if false;
+    }
+
+    // --- STAFF (personnel : merchant ou école, accès propriétaire ou Admin_Ecole via schoolId) ---
+    match /staff/{id} {
+      allow read: if isSignedIn() && (resource != null && (resource.data.merchantId == request.auth.uid || isSchoolMember(resource.data.merchantId)));
+      allow create: if isSignedIn() && (request.resource.data.merchantId == request.auth.uid || isSchoolMember(request.resource.data.merchantId));
+      allow update, delete: if isSignedIn() && (resource != null && (resource.data.merchantId == request.auth.uid || isSchoolMember(resource.data.merchantId)));
+    }
+
+    // =========================================================================
+    // MICROFINANCE Collections — Plan $100/mois — Conforme COBAC/BCC
+    // =========================================================================
+
+    // Helper: est-ce que l'utilisateur est l'institution (merchant owner) ?
+    // On vérifie que institutionId == uid de l'auteur de la requête.
+
+    // mf_counters — séquences (écriture : propriétaire + gérant uniquement)
+    match /mf_counters/{institutionId} {
+      allow read: if isSignedIn() && mfActiveMfCaller(institutionId);
+      allow write: if isSignedIn() && mfCounterWriter(institutionId);
+    }
+
+    // mf_dual_approval_codes — codes guichet (Admin SDK uniquement ; pas d’accès client)
+    match /mf_dual_approval_codes/{codeId} {
+      allow read, write: if false;
+    }
+
+    // mf_members — dossiers KYC (création / MAJ : pas guichetier seul)
+    match /mf_members/{memberId} {
+      allow read: if isSignedIn()
+        && (
+          isCEO()
+          || mfActiveMfCaller(resource.data.institutionId)
+          || (
+            mfIsPortalMemberUser()
+            && memberId == mfPortalMemberDocId()
+            && resource.data.institutionId == getUserData().get('merchantId', '')
+          )
+        );
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['institutionId', 'memberNumber', 'fullName', 'phone', 'nationalId'])
+        && mfWritesOrgDossiers(request.resource.data.institutionId)
+        && (
+          !('kycVerified' in request.resource.data)
+          || request.resource.data.kycVerified == false
+        );
+      allow update: if isSignedIn()
+        && (isCEO() || mfWritesOrgDossiers(resource.data.institutionId))
+        && (
+          !('kycVerified' in request.resource.data)
+          || canAuthorizeMicrofinanceKyc(resource.data.institutionId)
+        );
+      allow delete: if isCEO();
+
+      // Portefeuilles multi-devises (USD, CDF, RWF) — écriture Admin SDK uniquement
+      match /wallets/{currencyId} {
+        allow read: if isSignedIn()
+          && (
+            isCEO()
+            || mfActiveMfCaller(resource.data.institutionId)
+            || (
+              mfIsPortalMemberUser()
+              && memberId == mfPortalMemberDocId()
+              && resource.data.institutionId == getUserData().get('merchantId', '')
+            )
+          );
+        allow create, update, delete: if false;
+      }
+    }
+
+    // mf_accounts — comptes (écriture : direction crédit / gérant / admin)
+    match /mf_accounts/{accountId} {
+      allow read: if isSignedIn()
+        && (
+          isCEO()
+          || mfActiveMfCaller(resource.data.institutionId)
+          || (
+            mfIsPortalMemberUser()
+            && resource.data.memberId == mfPortalMemberDocId()
+            && resource.data.institutionId == getUserData().get('merchantId', '')
+          )
+        );
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['institutionId', 'memberId', 'accountNumber', 'type', 'balance'])
+        && mfWritesOrgDossiers(request.resource.data.institutionId);
+      allow update: if isSignedIn()
+        && (isCEO() || mfWritesOrgDossiers(resource.data.institutionId));
+      allow delete: if isCEO();
+    }
+
+    // mf_transactions — STRICTEMENT IMMUABLES (écriture Admin SDK uniquement)
+    match /mf_transactions/{txnId} {
+      allow read: if isSignedIn() && mfReadsMfTransactionDoc();
+      allow create, update, delete: if false;
+    }
+
+    // audit_logs — Piste d’audit guichet MF (écriture Admin SDK uniquement)
+    match /audit_logs/{logId} {
+      allow read: if isSignedIn() && mfReadsMfAuditLogDoc();
+      allow create, update, delete: if false;
+    }
+
+    // mf_double_entries — Journal comptable en partie double (IMMUABLE)
+    match /mf_double_entries/{entryId} {
+      allow read: if isSignedIn()
+        && (isCEO() || mfReadsAccountingAndEod(resource.data.institutionId));
+      allow create, update, delete: if false;
+    }
+
+    // mf_agency_cash — Solde caisse agence
+    match /mf_agency_cash/{institutionId} {
+      allow read: if isSignedIn()
+        && (isCEO() || mfActiveMfCaller(institutionId));
+      allow create, update, delete: if false;
+    }
+
+    // mf_loans — dossiers crédit (lecture interdite au guichetier ; écriture : crédit + gérant + admin)
+    match /mf_loans/{loanId} {
+      allow read: if isSignedIn()
+        && (
+          isCEO()
+          || mfReadsLoanPortfolio(resource.data.institutionId)
+          || (
+            mfIsPortalMemberUser()
+            && resource.data.memberId == mfPortalMemberDocId()
+            && resource.data.institutionId == getUserData().get('merchantId', '')
+          )
+        );
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['institutionId', 'memberId', 'loanNumber', 'amount'])
+        && mfWritesLoans(request.resource.data.institutionId);
+      allow update: if isSignedIn()
+        && (isCEO() || mfWritesLoans(resource.data.institutionId));
+      allow delete: if isCEO();
+
+      match /schedule/{entryId} {
+        allow read: if isSignedIn()
+          && (
+            isCEO()
+            || mfReadsLoanPortfolio(get(/databases/$(database)/documents/mf_loans/$(loanId)).data.institutionId)
+            || (
+              mfIsPortalMemberUser()
+              && get(/databases/$(database)/documents/mf_loans/$(loanId)).data.memberId == mfPortalMemberDocId()
+              && get(/databases/$(database)/documents/mf_loans/$(loanId)).data.institutionId == getUserData().get('merchantId', '')
+            )
+          );
+        allow create: if isSignedIn()
+          && mfWritesLoans(get(/databases/$(database)/documents/mf_loans/$(loanId)).data.institutionId);
+        allow update: if isSignedIn()
+          && (isCEO() || mfWritesLoans(get(/databases/$(database)/documents/mf_loans/$(loanId)).data.institutionId));
+        allow delete: if isCEO();
+      }
+    }
+
+    // loan_applications — demandes enregistrées depuis le simulateur (statut PENDING initial)
+    match /loan_applications/{appId} {
+      allow read: if isSignedIn()
+        && (isCEO() || mfReadsLoanPortfolio(resource.data.institutionId));
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll([
+          'institutionId', 'status', 'principalAmount', 'annualInterestRatePercent',
+          'durationMonths', 'schedule', 'createdByUid', 'createdByName', 'source', 'createdAt'
+        ])
+        && request.resource.data.status == 'PENDING'
+        && request.resource.data.source == 'loan_simulator'
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.principalAmount is number
+        && request.resource.data.annualInterestRatePercent is number
+        && request.resource.data.durationMonths is number
+        && mfWritesLoans(request.resource.data.institutionId);
+      allow update: if isSignedIn()
+        && (isCEO() || mfWritesLoans(resource.data.institutionId));
+      allow delete: if isCEO();
+    }
+
+    // mf_eod_reports — clôture journée (admin institution + gérant)
+    match /mf_eod_reports/{reportId} {
+      allow read: if isSignedIn()
+        && (isCEO() || mfReadsAccountingAndEod(resource.data.institutionId));
+      allow create: if isSignedIn()
+        && (isCEO() || mfEodWriter(request.resource.data.institutionId));
+      allow update: if isSignedIn()
+        && (isCEO() || mfEodWriter(resource.data.institutionId));
+      allow delete: if isCEO();
+    }
+
+    // mf_sms_queue — file d'attente SMS (écriture Admin SDK uniquement)
+    match /mf_sms_queue/{smsId} {
+      allow read: if isSignedIn() && (isCEO() || mfActiveMfCaller(resource.data.institutionId));
+      allow create, update, delete: if false;
+    }
+
+    // mf_member_notifications — alertes portail membre (écriture + marquer lu via Admin API)
+    match /mf_member_notifications/{notifId} {
+      allow read: if isSignedIn()
+        && mfIsPortalMemberUser()
+        && resource.data.memberId == mfPortalMemberDocId()
+        && resource.data.institutionId == getUserData().get('merchantId', '');
+      allow create, update, delete: if false;
+    }
+
+    // mf_teller_sessions — caisse (guichetier : sa session ; gérant / admin : toutes)
+    match /mf_teller_sessions/{sessionId} {
+      allow read: if isSignedIn()
+        && (isCEO() || mfActiveMfCaller(resource.data.institutionId));
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['institutionId', 'cashierId', 'status', 'openingCash'])
+        && (
+          mfIsMfOwner(request.resource.data.institutionId)
+          || (mfActiveMfCaller(request.resource.data.institutionId) && mfIsAgencyManager())
+          || (
+            mfActiveMfCaller(request.resource.data.institutionId)
+            && mfIsTeller()
+            && request.resource.data.cashierId == request.auth.uid
+          )
+        );
+      allow update: if isSignedIn()
+        && (
+          mfIsMfOwner(resource.data.institutionId)
+          || (mfActiveMfCaller(resource.data.institutionId) && mfIsAgencyManager())
+          || (
+            resource.data.cashierId == request.auth.uid
+            && mfIsTeller()
+            && mfActiveMfCaller(resource.data.institutionId)
+          )
+        );
+      allow delete: if isCEO();
+    }
+
+    // =========================================================================
+    // END MICROFINANCE
+    // =========================================================================
+
+    // --- ACCOUNTING ENTRIES (Journal des Opérations — double entrée OHADA) ---
+    // Secretary CANNOT access this collection at all.
+    // COMPTABLE can read + write (create + validate entries).
+    // ADMIN_ECOLE can read + write.
+    // The secretary role is explicitly excluded from all access.
+    match /accounting_entries/{id} {
+      allow read: if isSignedIn()
+        && (resource != null && isSchoolMember(resource.data.schoolId))
+        && (isComptable() || isAdminEcole() || canReadDirectionFinanceReports())
+        && !isSecretary();
+
+      // Create: only COMPTABLE or ADMIN_ECOLE (system or manual)
+      allow create: if isSignedIn()
+        && (isComptable() || isAdminEcole())
+        && isSchoolMember(request.resource.data.schoolId)
+        && request.resource.data.keys().hasAll(['schoolId', 'account_number', 'libelle', 'debit', 'credit'])
+        && !isSecretary();
+
+      // Update: only COMPTABLE can validate (toggle validated flag)
+      allow update: if isSignedIn()
+        && isComptable()
+        && (resource != null && isSchoolMember(resource.data.schoolId))
+        && !isSecretary();
+
+      // Delete: only ADMIN_ECOLE (audit integrity)
+      allow delete: if isSignedIn()
+        && isAdminEcole()
+        && (resource != null && isSchoolMember(resource.data.schoolId));
     }
   }
 }

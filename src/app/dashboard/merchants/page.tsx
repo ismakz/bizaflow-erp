@@ -22,6 +22,8 @@ export default function MerchantsPage() {
     const [applications, setApplications] = useState<any[]>([]);
     const [showMap, setShowMap] = useState(false);
     const [showModal, setShowModal] = useState(false);
+    const [activeCategory, setActiveCategory] = useState<'schools' | 'merchants' | 'avec' | 'microfinance'>('merchants');
+    const [merchantPlanFilter, setMerchantPlanFilter] = useState<'all' | 'standard' | 'business' | 'supermarket' | 'industry' | 'microfinance'>('all');
 
     const loadPendingBranches = async () => {
         if (user?.role?.toLowerCase() === 'ceo') {
@@ -120,24 +122,46 @@ export default function MerchantsPage() {
 
     if (!user) return null;
 
+    const isCEO = user.role?.toLowerCase() === 'ceo';
+    const schools        = merchants.filter((m: any) => m.businessType === 'school');
+    const avecList       = merchants.filter((m: any) => m.hasAvecPremium || m.businessType === 'avec');
+    const microList      = merchants.filter((m: any) => m.businessType === 'microfinance' || getMerchantPlan(m) === 'microfinance');
+    const commercantsOnly = merchants.filter((m: any) =>
+        m.businessType !== 'school' &&
+        m.businessType !== 'microfinance' &&
+        !m.hasAvecPremium &&
+        m.businessType !== 'avec'
+    );
+    const filteredByPlan = merchantPlanFilter === 'all'
+        ? commercantsOnly
+        : commercantsOnly.filter((m: any) => getMerchantPlan(m) === merchantPlanFilter);
+    const displayList = !isCEO
+        ? merchants
+        : activeCategory === 'schools'
+            ? schools
+            : activeCategory === 'avec'
+                ? avecList
+                : activeCategory === 'microfinance' as string
+                    ? microList
+                    : filteredByPlan;
+
     return (
-        <div className="space-y-8 animate-in fade-in duration-700">
-            <div className="flex justify-between items-center">
+        <div className="space-y-6 animate-in fade-in duration-500">
+            <div className="flex justify-between items-center flex-wrap gap-4">
                 <div>
-                    <h1 className="text-3xl font-bold">{t('manage_merchants')}</h1>
-                    <p className="text-gray-400 mt-1">{t('network_merchants_desc')}</p>
+                    <h1 className="text-2xl font-bold text-white tracking-tight">{isCEO ? "Mes Abonnés" : t('manage_merchants')}</h1>
+                    <p className="text-slate-400 text-sm mt-0.5">{isCEO ? "Commerçants, Supermarchés, Écoles, AVEC et institutions Microfinance." : t('network_merchants_desc')}</p>
                 </div>
                 {user.role?.toLowerCase() === 'agent' && (
                     <button
                         onClick={() => {
                             if ((user.solde_actuel || 0) < 0.0) {
-                                console.log("Solde insuffisant pour l'ajout");
                                 alert("Solde insuffisant pour créer un commerçant");
                             } else {
                                 setShowModal(true);
                             }
                         }}
-                        className="bg-[#FF8C00] px-4 py-2 rounded-lg font-bold flex items-center gap-2 hover:bg-[#E67E00] transition-all"
+                        className="bg-amber-500 hover:bg-amber-600 text-slate-900 px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg shadow-amber-500/20"
                     >
                         <Plus size={18} />
                         {t('new_merchant')}
@@ -145,45 +169,92 @@ export default function MerchantsPage() {
                 )}
             </div>
 
-            {/* Main Content Choice for CEO */}
-            {user?.role?.toLowerCase() === 'ceo' && (
-                <div className="flex gap-4 mb-8">
-                    <button
-                        onClick={() => setShowPendingBranches(false)}
-                        className={`px-8 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all border ${!showPendingBranches ? 'bg-[#FF8C00] text-white border-[#FF8C00]' : 'bg-[#112240] text-gray-400 border-blue-900/30'}`}
-                    >
-                        <div className="flex items-center gap-2">
-                            <Briefcase size={14} />
-                            {t('merchants')} ({merchants.length})
+            {/* CEO: Stat cards */}
+            {isCEO && (
+                <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+                    {[
+                        { label: "Total Réseau",       value: merchants.length,       color: "amber",  icon: <Users    className="w-5 h-5 text-amber-400"   /> },
+                        { label: "Commerçants",        value: commercantsOnly.length, color: "orange", icon: <Briefcase className="w-5 h-5 text-orange-400" /> },
+                        { label: "Supermarchés",       value: merchants.filter((m: any) => getMerchantPlan(m) === 'supermarket').length, color: "emerald", icon: <Store className="w-5 h-5 text-emerald-400" /> },
+                        { label: "Établissements",     value: schools.length,         color: "rose",   icon: <Store    className="w-5 h-5 text-rose-400"     /> },
+                        { label: "AVEC",               value: avecList.length,        color: "violet", icon: <Wallet   className="w-5 h-5 text-violet-400"   /> },
+                        { label: "Microfinance",       value: microList.length,       color: "gold",   icon: <ShieldCheck className="w-5 h-5 text-amber-400" /> },
+                    ].map(stat => (
+                        <div key={stat.label} className={`rounded-2xl p-4 border shadow-xl ${
+                            stat.color === 'gold'
+                                ? 'bg-gradient-to-br from-amber-900/30 to-slate-900 border-amber-500/30'
+                                : stat.color === 'emerald'
+                                    ? 'bg-gradient-to-br from-emerald-900/30 to-slate-900 border-emerald-500/20'
+                                    : stat.color === 'rose'
+                                        ? 'bg-gradient-to-br from-rose-900/30 to-slate-900 border-rose-500/20'
+                                        : stat.color === 'violet'
+                                            ? 'bg-gradient-to-br from-violet-900/30 to-slate-900 border-violet-500/20'
+                                            : stat.color === 'orange'
+                                                ? 'bg-gradient-to-br from-orange-900/20 to-slate-900 border-orange-500/20'
+                                                : 'bg-gradient-to-br from-slate-800/80 to-slate-900 border-white/10'
+                        }`}>
+                            <div className="flex items-center justify-between mb-2">
+                                <p className="text-slate-400 text-[10px] font-bold uppercase tracking-widest">{stat.label}</p>
+                                {stat.icon}
+                            </div>
+                            <p className="text-2xl font-black text-white">{stat.value}</p>
                         </div>
-                    </button>
-                    <button
-                        onClick={() => { setShowPendingBranches(true); setShowApplications(false); }}
-                        className={`px-8 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all border ${showPendingBranches ? 'bg-orange-600 text-white border-orange-600 shadow-[0_0_20px_rgba(234,88,12,0.3)]' : 'bg-[#112240] text-gray-400 border-blue-900/30'}`}
-                    >
-                        <div className="flex items-center gap-2">
-                            <Clock size={14} />
-                            {t('pending_branches_count') || "Extensions"} ({pendingBranches.length})
+                    ))}
+                </div>
+            )}
+
+            {/* CEO: Main category tabs + sub-filters */}
+            {isCEO && (
+                <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex flex-wrap rounded-xl bg-slate-800/60 border border-white/10 p-1 gap-0.5">
+                        {([
+                            { id: 'merchants'    as const, label: 'Commerçants',    color: 'amber'   },
+                            { id: 'schools'      as const, label: 'Établissements', color: 'rose'    },
+                            { id: 'avec'         as const, label: 'AVEC',           color: 'violet'  },
+                            { id: 'microfinance' as const, label: 'Microfinance',   color: 'gold'    },
+                        ] as { id: 'merchants' | 'schools' | 'avec' | 'microfinance'; label: string; color: string }[]).map((tab) => {
+                            const colorMap: Record<string, { bg: string; text: string; border: string }> = {
+                                amber:  { bg: 'rgba(245,158,11,0.15)',  text: '#fbbf24', border: 'rgba(245,158,11,0.3)'  },
+                                rose:   { bg: 'rgba(244,63,94,0.15)',   text: '#fb7185', border: 'rgba(244,63,94,0.3)'   },
+                                violet: { bg: 'rgba(139,92,246,0.15)',  text: '#a78bfa', border: 'rgba(139,92,246,0.3)'  },
+                                gold:   { bg: 'rgba(251,191,36,0.12)',  text: '#fbbf24', border: 'rgba(251,191,36,0.4)'  },
+                            };
+                            const c = colorMap[tab.color];
+                            const isActive = activeCategory === tab.id;
+                            return (
+                                <button
+                                    key={tab.id}
+                                    onClick={() => setActiveCategory(tab.id)}
+                                    className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-widest transition-all ${!isActive ? 'text-slate-400 hover:text-slate-200 hover:bg-white/5' : ''}`}
+                                    style={isActive ? { backgroundColor: c.bg, color: c.text, border: `1px solid ${c.border}` } : undefined}
+                                >
+                                    {tab.label}
+                                    {tab.id === 'microfinance' && <span className="ml-1 text-[8px] text-amber-500/70">★</span>}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    {activeCategory === 'merchants' && (
+                        <div className="flex flex-wrap gap-2">
+                            {(['all', 'standard', 'business', 'supermarket', 'industry'] as const).map((plan) => (
+                                <button
+                                    key={plan}
+                                    onClick={() => setMerchantPlanFilter(plan)}
+                                    className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest border transition-all ${merchantPlanFilter === plan
+                                        ? 'bg-white/10 text-white border-white/20 shadow-[0_0_12px_rgba(255,255,255,0.06)]'
+                                        : 'bg-slate-800/40 text-slate-400 border-white/5 hover:border-white/10'}`}
+                                >
+                                    {plan === 'all' ? 'TOUS' : plan}
+                                </button>
+                            ))}
                         </div>
-                    </button>
-                    <button
-                        onClick={() => { setShowApplications(true); setShowPendingBranches(false); setShowMap(false); }}
-                        className={`px-8 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all border ${showApplications ? 'bg-blue-600 text-white border-blue-600 shadow-[0_0_20px_rgba(37,99,235,0.3)]' : 'bg-[#112240] text-gray-400 border-blue-900/30'}`}
-                    >
-                        <div className="flex items-center gap-2">
-                            <Clock size={14} />
-                            Candidatures ({applications.length})
-                        </div>
-                    </button>
-                    <button
-                        onClick={() => { setShowMap(true); setShowApplications(false); setShowPendingBranches(false); }}
-                        className={`px-8 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] transition-all border ${showMap ? 'bg-emerald-600 text-white border-emerald-600 shadow-[0_0_20px_rgba(16,185,129,0.3)]' : 'bg-[#112240] text-gray-400 border-blue-900/30'}`}
-                    >
-                        <div className="flex items-center gap-2">
-                            <MapPin size={14} />
-                            Carte ({merchants.filter(m => m.location).length})
-                        </div>
-                    </button>
+                    )}
+                    <div className="ml-auto flex gap-2">
+                        <button onClick={() => { setShowPendingBranches(false); setShowApplications(false); setShowMap(false); }} className="px-4 py-2 rounded-lg bg-slate-700/50 text-slate-300 text-xs font-bold border border-white/5 hover:bg-slate-600/50">Liste</button>
+                        <button onClick={() => { setShowApplications(true); setShowPendingBranches(false); setShowMap(false); }} className="px-4 py-2 rounded-lg bg-slate-700/50 text-slate-300 text-xs font-bold border border-white/5 hover:bg-slate-600/50">Candidatures ({applications.length})</button>
+                        <button onClick={() => { setShowPendingBranches(true); setShowApplications(false); setShowMap(false); }} className="px-4 py-2 rounded-lg bg-slate-700/50 text-slate-300 text-xs font-bold border border-white/5 hover:bg-slate-600/50">Extensions ({pendingBranches.length})</button>
+                        <button onClick={() => { setShowMap(true); setShowApplications(false); setShowPendingBranches(false); }} className="px-4 py-2 rounded-lg bg-slate-700/50 text-slate-300 text-xs font-bold border border-white/5 hover:bg-slate-600/50">Carte</button>
+                    </div>
                 </div>
             )}
 
@@ -259,31 +330,33 @@ export default function MerchantsPage() {
                     </div>
                 </div>
             ) : !showPendingBranches ? (
-                <div className="bg-[#112240] rounded-[2.5rem] border border-blue-900/30 overflow-hidden shadow-2xl">
-                    <div className="p-6 border-b border-blue-900/10 flex items-center justify-between bg-blue-900/5">
+                <div className="bg-slate-800/40 backdrop-blur border border-white/10 rounded-2xl overflow-hidden shadow-xl">
+                    <div className="p-5 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
                         <div className="flex items-center gap-3">
-                            <Briefcase className="text-[#FF8C00]" size={20} />
-                            <h2 className="text-lg font-black uppercase tracking-tighter">{t('partners_directory')}</h2>
+                            <div className="w-10 h-10 rounded-xl bg-amber-500/20 flex items-center justify-center">
+                                <Briefcase className="text-amber-400" size={20} />
+                            </div>
+                            <h2 className="text-lg font-bold text-white tracking-tight">{isCEO ? "Liste des abonnés" : t('partners_directory')}</h2>
                         </div>
-                        <div className="flex items-center gap-4 bg-[#0A192F] px-4 py-2 rounded-xl border border-blue-900/20">
-                            <p className="text-[10px] font-black text-gray-500 uppercase tracking-widest leading-none">{t('total_network')}</p>
-                            <span className="text-lg font-black text-blue-400 leading-none">{merchants.length}</span>
+                        <div className="flex items-center gap-3 bg-slate-700/50 px-4 py-2 rounded-xl border border-white/10">
+                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{t('total_network')}</p>
+                            <span className="text-lg font-black text-white">{displayList.length}</span>
                         </div>
                     </div>
 
                     <div className="overflow-x-auto">
-                        <table className="w-full text-left">
+                        <table className="w-full text-left border-collapse">
                             <thead>
-                                <tr className="text-[10px] text-gray-500 uppercase font-black tracking-[0.2em] border-b border-blue-900/10 bg-[#0A192F]/40">
-                                    <th className="px-8 py-5">{t('business_city')}</th>
-                                    <th className="px-8 py-5">{t('responsible')}</th>
-                                    <th className="px-8 py-5">{t('system_status')}</th>
-                                    <th className="px-8 py-5 text-right">{t('joining_date')}</th>
+                                <tr className="text-[10px] text-slate-400 uppercase font-bold tracking-widest border-b border-white/10 bg-slate-900/50">
+                                    <th className="px-6 py-4">{t('business_city')}</th>
+                                    <th className="px-6 py-4">{t('responsible')}</th>
+                                    <th className="px-6 py-4">{t('system_status')}</th>
+                                    <th className="px-6 py-4 text-right">{t('joining_date')}</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {merchants.map((m) => (
-                                    <tr key={m.id} className="border-b border-blue-900/5 hover:bg-white/5 transition-all group">
+                                {displayList.map((m: any) => (
+                                    <tr key={m.id} className="border-b border-white/5 hover:bg-white/[0.03] transition-all group">
                                         <td className="px-8 py-6">
                                             <p className="font-black text-white group-hover:text-[#FF8C00] transition-colors text-base tracking-tight uppercase italic">{m.businessName || m.name}</p>
                                             <div className="flex items-center gap-2 mt-1">
@@ -303,17 +376,28 @@ export default function MerchantsPage() {
                                                         {m.status === 'ABONNEMENT ACTIF' ? t('active_subscription') : (m.status === 'PAIEMENT REQUIS' ? t('payment_required') : t('awaiting_validation'))}
                                                     </p>
                                                     <div className="flex items-center gap-1.5 mt-0.5">
-                                                        <span className={`text-[8px] px-1.5 py-0.5 rounded font-black uppercase border ${getMerchantPlan(m) === 'industry' ? 'bg-teal-500/10 text-teal-500 border-teal-500/20' : (getMerchantPlan(m) === 'business' ? 'bg-orange-500/10 text-orange-500 border-orange-500/20' : 'bg-blue-500/10 text-blue-400 border-blue-500/20')}`}>
+                                                        <span className={`text-[8px] px-2 py-0.5 rounded-lg font-bold uppercase border shadow-[0_0_12px_rgba(0,0,0,0.2)] ${
+                                                            (() => {
+                                                                const p = getMerchantPlan(m);
+                                                                if (p === "microfinance") return "bg-amber-500/20 text-amber-300 border-amber-500/40";
+                                                                if (p === "supermarket")  return "bg-emerald-500/20 text-emerald-300 border-emerald-500/30";
+                                                                if (p === "industry")     return "bg-teal-500/20 text-teal-300 border-teal-500/30";
+                                                                if (p === "business")     return "bg-amber-500/20 text-amber-300 border-amber-500/30";
+                                                                if (p === "school")       return "bg-rose-500/20 text-rose-300 border-rose-500/30";
+                                                                if (p === "avec")         return "bg-violet-500/20 text-violet-300 border-violet-500/30";
+                                                                return "bg-blue-500/20 text-blue-300 border-blue-500/30";
+                                                            })()
+                                                        }`}>
                                                             {getMerchantPlan(m)}
                                                         </span>
-                                                        <span className="text-[9px] text-gray-500 font-bold uppercase transition-opacity opacity-60">
+                                                        <span className="text-[9px] text-slate-500 font-medium uppercase">
                                                             {m.paymentStatus === 'pending' ? t('verification_ongoing') : (m.isApproved ? t('account_validated') : t('awaiting_validation'))}
                                                         </span>
                                                     </div>
                                                 </div>
                                             </div>
                                         </td>
-                                        <td className="px-8 py-6 text-right font-mono text-xs text-gray-500">
+                                        <td className="px-6 py-5 text-right font-mono text-xs text-slate-400">
                                             <div className="flex flex-col items-end gap-2">
                                                 {m.createdAt?.toDate ? m.createdAt.toDate().toLocaleDateString() : t('unknown_date')}
 
@@ -354,7 +438,7 @@ export default function MerchantsPage() {
                                                                             }
                                                                         }
                                                                     }}
-                                                                    className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest shadow-lg shadow-green-900/20 transform active:scale-95 transition-all flex items-center gap-2"
+                                                                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-widest shadow-lg shadow-emerald-900/30 border border-emerald-500/20 transition-all flex items-center gap-2"
                                                                 >
                                                                     <CheckCircle size={14} />
                                                                     {t('validate_btn') || "VALIDER LE COMPTE"}
@@ -412,14 +496,14 @@ export default function MerchantsPage() {
                                         </td>
                                     </tr>
                                 ))}
-                                {merchants.length === 0 && (
+                                {displayList.length === 0 && (
                                     <tr>
-                                        <td colSpan={4} className="py-32 text-center">
+                                        <td colSpan={4} className="py-24 text-center">
                                             <div className="flex flex-col items-center">
-                                                <div className="w-16 h-16 bg-blue-900/10 rounded-full flex items-center justify-center mb-4">
-                                                    <Briefcase size={32} className="text-blue-900/30" />
+                                                <div className="w-16 h-16 bg-slate-700/50 rounded-2xl flex items-center justify-center mb-4 border border-white/10">
+                                                    <Briefcase size={32} className="text-slate-500" />
                                                 </div>
-                                                <p className="text-gray-500 font-black uppercase tracking-widest text-[11px]">{t('no_partner_detected')}</p>
+                                                <p className="text-slate-400 font-bold uppercase tracking-widest text-[11px]">{t('no_partner_detected')}</p>
                                             </div>
                                         </td>
                                     </tr>
@@ -450,7 +534,7 @@ export default function MerchantsPage() {
                             </thead>
                             <tbody>
                                 {applications.map((app) => (
-                                    <tr key={app.id} className="border-b border-blue-900/5 hover:bg-white/5 transition-all group">
+                                    <tr key={app.id} className="border-b border-white/5 hover:bg-white/[0.03] transition-all group">
                                         <td className="px-8 py-6">
                                             <p className="font-black text-white group-hover:text-blue-400 transition-colors text-base tracking-tight uppercase italic">{app.name}</p>
                                             <p className="text-[10px] font-mono text-gray-500">{app.email}</p>
@@ -506,7 +590,7 @@ export default function MerchantsPage() {
                             </thead>
                             <tbody>
                                 {pendingBranches.map((b) => (
-                                    <tr key={b.id} className="border-b border-blue-900/5 hover:bg-white/5 transition-all group">
+                                    <tr key={b.id} className="border-b border-white/5 hover:bg-white/[0.03] transition-all group">
                                         <td className="px-8 py-6">
                                             <p className="font-black text-white group-hover:text-[#FF8C00] transition-colors text-base tracking-tight uppercase italic">{b.name}</p>
                                             <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mt-1">{t('owner_label')}: {b.merchantName}</p>

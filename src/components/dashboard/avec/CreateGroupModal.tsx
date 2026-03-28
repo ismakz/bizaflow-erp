@@ -15,6 +15,7 @@ export default function CreateGroupModal({ isOpen, onClose, merchantId, onGroupC
     const [sharePrice, setSharePrice] = useState<number | ''>('');
     const [interestRate, setInterestRate] = useState<number | ''>('');
     const [meetingFrequency, setMeetingFrequency] = useState<'Hebdomadaire' | 'Mensuelle'>('Hebdomadaire');
+    const [casSocialPerSession, setCasSocialPerSession] = useState<number | ''>(0);
     
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState('');
@@ -37,6 +38,7 @@ export default function CreateGroupModal({ isOpen, onClose, merchantId, onGroupC
                 merchantId,
                 name,
                 sharePrice: Number(sharePrice),
+                casSocialPerSession: Math.max(0, Number(casSocialPerSession) || 0),
                 interestRate: Number(interestRate) / 100, // store as decimal
                 meetingFrequency,
                 totalSocialFund: 0,
@@ -119,6 +121,26 @@ export default function CreateGroupModal({ isOpen, onClose, merchantId, onGroupC
                                     required
                                 />
                             </div>
+                        </div>
+
+                        <div>
+                            <label className="block text-sm font-medium text-gray-300 mb-1">
+                                Cotisation cas social ($ / membre / achat)
+                            </label>
+                            <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={casSocialPerSession}
+                                onChange={(e) =>
+                                    setCasSocialPerSession(e.target.value === "" ? "" : Number(e.target.value))
+                                }
+                                className="w-full bg-[#131720] border border-blue-900/30 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-blue-500 transition-colors"
+                                placeholder="0 = désactivé"
+                            />
+                            <p className="text-[11px] text-gray-500 mt-1">
+                                Ajoutée au fonds social à chaque achat de parts (séance).
+                            </p>
                         </div>
 
                         <div>

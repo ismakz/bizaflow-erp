@@ -16,9 +16,10 @@ interface ManageMembersModalProps {
     onClose: () => void;
     groupId: string;
     merchantId: string;
+    sharePrice?: number;
 }
 
-export default function ManageMembersModal({ isOpen, onClose, groupId, merchantId }: ManageMembersModalProps) {
+export default function ManageMembersModal({ isOpen, onClose, groupId, merchantId, sharePrice = 5 }: ManageMembersModalProps) {
     const [members, setMembers] = useState<AvecMember[]>([]);
     const [name, setName] = useState('');
     const [phone, setPhone] = useState('');
@@ -226,7 +227,7 @@ export default function ManageMembersModal({ isOpen, onClose, groupId, merchantI
                 onClose={() => setIsProfileOpen(false)}
                 member={selectedMember}
                 groupId={groupId}
-                sharePrice={5} // Pass dynamic from context/group if we have it, for now hardcode or pass via props. Oh wait, we don't have sharePrice in ManageMembersModalProps. 
+                sharePrice={sharePrice}
                 merchantId={merchantId}
             />
         </>

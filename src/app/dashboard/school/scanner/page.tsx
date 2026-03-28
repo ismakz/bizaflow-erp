@@ -1,10 +1,20 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp, doc, getDoc } from "firebase/firestore";
+import { collection, addDoc, serverTimestamp, doc, getDoc, onSnapshot, query, where } from "firebase/firestore";
 import { useAuth } from "@/lib/auth-context";
 import { ScanLine, CheckCircle2, AlertCircle, RefreshCw, XCircle, UserCheck, DollarSign } from "lucide-react";
+import {
+    buildTeacherPedagogicalScopeKeys,
+    canUseSchoolScanner,
+    getSchoolId,
+    isClassScopedTeacher,
+    studentInTeacherClassScope,
+    type SchoolClassPedagogy,
+} from "@/lib/school-logic";
+import { useTeacherScope } from "@/hooks/useTeacherScope";
+import { useSchoolPedagogyForTeacherScope } from "@/hooks/useSchoolPedagogyForTeacherScope";
 
 export default function ScannerPage() {
     const { profile: user } = useAuth();
@@ -18,47 +28,82 @@ export default function ScannerPage() {
     
     const lastScanRef = useRef<{ id: string, time: number }>({ id: '', time: 0 });
     const modeRef = useRef(mode);
+    const handleScanCodeRef = useRef<(studentId: string, currentMode: string) => Promise<void>>(async () => {});
     
     useEffect(() => {
         modeRef.current = mode;
     }, [mode]);
 
+    const schoolId = user ? getSchoolId(user) : "";
+    const isSchoolUser = canUseSchoolScanner(user);
+    const teacherScoped = isClassScopedTeacher(user);
+    const { data: teacherScope, isLoading: teacherScopeLoading } = useTeacherScope(user, teacherScoped);
+    const needsSubjectPedagogy =
+        teacherScoped && (teacherScope?.assignedSubjects?.length ?? 0) > 0;
+    const { data: pedagogyBundle, loading: pedagogyLoading } = useSchoolPedagogyForTeacherScope(
+        schoolId,
+        teacherScoped
+    );
+    const pedagogyBlocking = needsSubjectPedagogy && pedagogyLoading;
+    const [schoolClasses, setSchoolClasses] = useState<SchoolClassPedagogy[]>([]);
+
     useEffect(() => {
-        if (!user || user.businessType !== 'school') return;
+        if (!user || !schoolId || !isSchoolUser) return;
+        const q = query(collection(db, "school_classes"), where("schoolId", "==", schoolId));
+        const unsub = onSnapshot(
+            q,
+            (snap) =>
+                setSchoolClasses(
+                    snap.docs.map((d) => {
+                        const x = d.data() as Record<string, unknown>;
+                        return {
+                            id: d.id,
+                            name: String(x.name ?? ""),
+                            level: x.level != null ? String(x.level) : null,
+                            structureId: x.structureId != null ? String(x.structureId) : null,
+                        };
+                    })
+                ),
+            console.error
+        );
+        return () => unsub();
+    }, [user, schoolId, isSchoolUser]);
 
-        let scanner: any;
+    const teacherClassKeys = useMemo(() => {
+        if (!teacherScoped || !teacherScope) return null;
+        return buildTeacherPedagogicalScopeKeys(
+            teacherScope,
+            schoolClasses,
+            pedagogyBundle.structures,
+            pedagogyBundle.structureSubjects,
+            pedagogyBundle.subjects
+        );
+    }, [teacherScoped, teacherScope, schoolClasses, pedagogyBundle]);
 
-        import('html5-qrcode').then(({ Html5QrcodeScanner }) => {
-            if (!document.getElementById("qr-reader")) return;
-            
-            scanner = new Html5QrcodeScanner(
-                "qr-reader",
-                { fps: 10, qrbox: { width: 250, height: 250 }, rememberLastUsedCamera: true },
-                false
-            );
+    const noTeacherAssignment =
+        (teacherScope?.assignedClasses?.length ?? 0) === 0 && (teacherScope?.assignedSubjects?.length ?? 0) === 0;
 
-            scanner.render(async (decodedText: string) => {
-                const now = Date.now();
-                if (decodedText === lastScanRef.current.id && now - lastScanRef.current.time < 3000) {
-                    return; // Ignore duplicate scans within 3 seconds
-                }
-                
-                lastScanRef.current = { id: decodedText, time: now };
-                handleScanCode(decodedText, modeRef.current);
-                
-            }, (err: any) => {
-                // Ignore standard scan errors when nothing is found
-            });
-        });
+    const teacherKeysEmpty =
+        teacherClassKeys &&
+        teacherClassKeys.classNames.size === 0 &&
+        teacherClassKeys.classDocIds.size === 0;
 
-        return () => {
-            if (scanner && scanner.clear) {
-                scanner.clear().catch((error: any) => {
-                    console.error("Failed to clear html5QrcodeScanner. ", error);
-                });
-            }
-        };
-    }, [user]);
+    const scannerBlockedForTeacher = useMemo(
+        () =>
+            teacherScoped &&
+            (teacherScopeLoading ||
+                pedagogyBlocking ||
+                noTeacherAssignment ||
+                (!teacherScopeLoading && !pedagogyBlocking && teacherKeysEmpty)),
+        [teacherScoped, teacherScopeLoading, pedagogyBlocking, noTeacherAssignment, teacherKeysEmpty]
+    );
+
+    const teacherCanScanStudent = (studentData: { className?: string; classId?: string }) => {
+        if (!teacherScoped) return true;
+        if (teacherScopeLoading || !teacherClassKeys) return false;
+        if (teacherClassKeys.classDocIds.size === 0) return false;
+        return studentInTeacherClassScope(studentData, teacherClassKeys);
+    };
 
     const handleScanCode = async (studentId: string, currentMode: string) => {
         setIsProcessing(true);
@@ -80,7 +125,7 @@ export default function ScannerPage() {
 
             const studentData = studentSnap.data();
 
-            if (studentData.schoolId !== user?.uid) {
+            if (studentData.schoolId !== schoolId) {
                  setScanResult({
                     status: 'error',
                     message: "Cet élève n'appartient pas à votre établissement."
@@ -89,13 +134,26 @@ export default function ScannerPage() {
                 return;
             }
 
+            if (!teacherCanScanStudent(studentData)) {
+                setScanResult({
+                    status: "error",
+                    message: "Cet élève n'est pas dans vos classes assignées.",
+                });
+                setIsProcessing(false);
+                return;
+            }
+
             if (currentMode === 'presence') {
                 // Record presence
+                const now = new Date();
+                const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
                 await addDoc(collection(db, "attendance"), {
                     studentId: studentId,
-                    schoolId: user?.uid,
+                    date: dateStr,
+                    schoolId,
                     studentName: studentData.name,
                     className: studentData.className,
+                    photoURL: studentData.photoURL ?? studentData.photoUrl ?? null,
                     status: "Present",
                     timestamp: serverTimestamp()
                 });
@@ -136,7 +194,46 @@ export default function ScannerPage() {
         }
     };
 
-    if (!user || user.businessType !== 'school') return null;
+    handleScanCodeRef.current = handleScanCode;
+
+    useEffect(() => {
+        if (!user || !isSchoolUser || scannerBlockedForTeacher) return;
+
+        let scanner: any;
+
+        import("html5-qrcode").then(({ Html5QrcodeScanner }) => {
+            if (!document.getElementById("qr-reader")) return;
+
+            scanner = new Html5QrcodeScanner(
+                "qr-reader",
+                { fps: 10, qrbox: { width: 250, height: 250 }, rememberLastUsedCamera: true },
+                false
+            );
+
+            scanner.render(
+                async (decodedText: string) => {
+                    const now = Date.now();
+                    if (decodedText === lastScanRef.current.id && now - lastScanRef.current.time < 3000) {
+                        return;
+                    }
+
+                    lastScanRef.current = { id: decodedText, time: now };
+                    await handleScanCodeRef.current(decodedText, modeRef.current);
+                },
+                () => {}
+            );
+        });
+
+        return () => {
+            if (scanner && scanner.clear) {
+                scanner.clear().catch((error: unknown) => {
+                    console.error("Failed to clear html5QrcodeScanner. ", error);
+                });
+            }
+        };
+    }, [user, isSchoolUser, scannerBlockedForTeacher]);
+
+    if (!user || !isSchoolUser) return null;
 
     return (
         <div className="space-y-6 animate-in fade-in duration-500 max-w-4xl mx-auto">
@@ -174,6 +271,18 @@ export default function ScannerPage() {
                 </div>
             </div>
 
+            {scannerBlockedForTeacher && (
+                <div className="bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm font-bold rounded-2xl p-4">
+                    {teacherScopeLoading
+                        ? "Chargement de votre affectation…"
+                        : pedagogyBlocking
+                          ? "Chargement du programme pédagogique…"
+                          : noTeacherAssignment
+                            ? "Aucune classe ni matière assignée : le scan est désactivé."
+                            : "Aucune classe ne correspond à votre affectation (classes ou matières)."}
+                </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 relative">
                 {/* Scanner Section */}
                 <div className="bg-[#112240] p-6 rounded-[2rem] border border-blue-900/30 shadow-xl flex flex-col items-center">
@@ -183,8 +292,11 @@ export default function ScannerPage() {
                     </h2>
                     
                     <div className="w-full bg-[#0A192F] rounded-2xl overflow-hidden border-2 border-dashed border-blue-900/50 relative min-h-[300px]">
-                        <div id="qr-reader" className="w-full h-full text-white [&>select]:bg-black [&>select]:text-white [&>button]:bg-blue-500"></div>
-                        
+                        <div
+                            id="qr-reader"
+                            className={`w-full h-full text-white [&>select]:bg-black [&>select]:text-white [&>button]:bg-blue-500 ${scannerBlockedForTeacher ? "opacity-30 pointer-events-none" : ""}`}
+                        />
+
                         {isProcessing && (
                             <div className="absolute inset-0 bg-[#0A192F]/80 backdrop-blur-sm flex items-center justify-center z-10">
                                 <RefreshCw className="text-blue-400 animate-spin" size={48} />

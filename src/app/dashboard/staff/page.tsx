@@ -1,17 +1,25 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { useTranslation } from '@/lib/i18n-context';
 import {
+    db,
+    storage,
     fetchStaff,
     recordStaff,
     updateStaff,
     deleteStaff,
     fetchBranches,
     Branch,
-    Staff
+    Staff,
+    getMerchantPlan,
 } from '@/lib/firebase';
+import { translateMicrofinanceStaffRole } from '@/lib/dashboard-role-labels';
+import { MF_STAFF_ROLES } from '@/lib/microfinance-rbac';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { collection, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { processImageForUpload } from '@/lib/processImageForUpload';
 import {
     Users,
     Plus,
@@ -23,9 +31,25 @@ import {
     UserPlus,
     Loader2,
     AlertTriangle,
-    Mail
+    Mail,
+    GraduationCap,
+    BookOpen,
+    Save,
+    Upload,
+    Check
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { CollapsibleSection } from '@/components/ui/CollapsibleSection';
+import { isSchoolLayoutRole } from '@/lib/dashboard-modules';
+import {
+    canAccessSchoolStaffPage,
+    canAssignTeachersToSchoolClasses,
+    canManageSchoolStaffDirectory,
+    getSchoolId,
+} from '@/lib/school-logic';
+
+/** Rôles du personnel pouvant recevoir classes + matières (bulletins / présence). */
+const ASSIGNABLE_SCHOOL_TEACHER_ROLES = new Set(['Enseignant', 'Coordinateur', 'Préfet des études']);
 
 export default function StaffPage() {
     const { profile: user } = useAuth();
@@ -38,8 +62,10 @@ export default function StaffPage() {
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
     const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
     const [isDeleting, setIsDeleting] = useState<string | null>(null);
+    const [staffPhotoUploading, setStaffPhotoUploading] = useState(false);
+    const [staffPhotoUploadSuccess, setStaffPhotoUploadSuccess] = useState(false);
+    const staffPhotoInputRef = useRef<HTMLInputElement | null>(null);
     const [branches, setBranches] = useState<Branch[]>([]);
-
     const [formData, setFormData] = useState({
         name: '',
         email: '',
@@ -49,25 +75,59 @@ export default function StaffPage() {
         category: '',
         className: '',
         subject: '',
-        password: ''
+        password: '',
+        microfinanceRole: 'mf_teller' as string,
     });
 
-    const schoolOwnerId =
-        user?.businessType === 'school'
-            ? ((user as any).schoolId || user.uid)
-            : user?.uid;
+    const ownerId = user ? getSchoolId(user) : '';
+    const canManageStaff = Boolean(user && canManageSchoolStaffDirectory(user));
+    const canAssignTeachers = Boolean(user && canAssignTeachersToSchoolClasses(user));
+    const isSchool = Boolean(
+        user && (user.businessType === 'school' || isSchoolLayoutRole(user.role))
+    );
+    const isMicrofinanceMerchant = Boolean(
+        user &&
+            !isSchool &&
+            (getMerchantPlan(user) === 'microfinance' || user.businessType === 'microfinance')
+    );
+
+    // Assignment data (Admin Ecole)
+    const [schoolClasses, setSchoolClasses] = useState<{ id: string; name: string }[]>([]);
+    const [schoolSubjects, setSchoolSubjects] = useState<{ id: string; name: string; weight?: number; maxPoints?: number }[]>([]);
+    const [assignmentsByUid, setAssignmentsByUid] = useState<Record<string, { classes: string[]; subjects: string[] }>>({});
+
+    // Assignment modal
+    const [isAssignOpen, setIsAssignOpen] = useState(false);
+    const [assignTarget, setAssignTarget] = useState<Staff | null>(null);
+    const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+    const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
+    const [isAssignSaving, setIsAssignSaving] = useState(false);
 
     useEffect(() => {
-        if (schoolOwnerId) {
+        if (user?.uid && ownerId) {
             loadStaff();
             loadBranches();
         }
-    }, [schoolOwnerId]);
+    }, [user, ownerId]);
+
+    // Load classes & subjects for school assignment interface
+    useEffect(() => {
+        if (!ownerId || !isSchool) return;
+        const qClasses = query(collection(db, 'school_classes'), where('schoolId', '==', ownerId), orderBy('createdAt', 'desc'));
+        const qSubjects = query(collection(db, 'school_subjects'), where('schoolId', '==', ownerId), orderBy('createdAt', 'desc'));
+        const unsubClasses = onSnapshot(qClasses, (snap) => {
+            setSchoolClasses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+        }, console.error);
+        const unsubSubjects = onSnapshot(qSubjects, (snap) => {
+            setSchoolSubjects(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+        }, console.error);
+        return () => { unsubClasses(); unsubSubjects(); };
+    }, [ownerId, isSchool]);
 
     const loadBranches = async () => {
-        if (!user) return;
+        if (!user || !ownerId) return;
         try {
-            const data = await fetchBranches(schoolOwnerId!);
+            const data = await fetchBranches(ownerId);
             setBranches(data);
         } catch (err) {
             console.error(err);
@@ -75,14 +135,27 @@ export default function StaffPage() {
     };
 
     const loadStaff = async () => {
-        if (!user) return;
+        if (!user || !ownerId) return;
         setLoading(true);
         try {
-            const data =
-                user.businessType === 'school'
-                    ? await fetchStaff(schoolOwnerId!, { schoolId: (user as any).schoolId })
-                    : await fetchStaff(user.uid);
+            const data = await fetchStaff(ownerId);
             setStaff(data);
+
+            // Pull assignments from users/{uid} for visual feedback (Admin Ecole view)
+            if (isSchool && data.length) {
+                const results = await Promise.all(
+                    data.map(async (m) => {
+                        try {
+                            const snap = await getDoc(doc(db, 'users', m.id));
+                            const d = snap.data() as any;
+                            return [m.id, { classes: Array.isArray(d?.assignedClasses) ? d.assignedClasses : [], subjects: Array.isArray(d?.assignedSubjects) ? d.assignedSubjects : [] }] as const;
+                        } catch {
+                            return [m.id, { classes: [], subjects: [] }] as const;
+                        }
+                    })
+                );
+                setAssignmentsByUid(Object.fromEntries(results));
+            }
         } catch (err) {
             console.error(err);
         } finally {
@@ -90,28 +163,77 @@ export default function StaffPage() {
         }
     };
 
+    const classNameById = useMemo(() => Object.fromEntries(schoolClasses.map((c) => [c.id, c.name])), [schoolClasses]);
+    const subjectNameById = useMemo(() => Object.fromEntries(schoolSubjects.map((s) => [s.id, s.name])), [schoolSubjects]);
+
+    const openAssignModal = async (member: Staff) => {
+        if (!isSchool || !canAssignTeachers) return;
+        setAssignTarget(member);
+        setIsAssignOpen(true);
+        try {
+            const snap = await getDoc(doc(db, 'users', member.id));
+            const d = snap.data() as any;
+            const cls = Array.isArray(d?.assignedClasses) ? d.assignedClasses : [];
+            const subs = Array.isArray(d?.assignedSubjects) ? d.assignedSubjects : [];
+            setSelectedClassIds(cls);
+            setSelectedSubjectIds(subs);
+        } catch (e) {
+            setSelectedClassIds([]);
+            setSelectedSubjectIds([]);
+        }
+    };
+
+    const closeAssignModal = () => {
+        setIsAssignOpen(false);
+        setAssignTarget(null);
+        setSelectedClassIds([]);
+        setSelectedSubjectIds([]);
+    };
+
+    const toggleInArray = (arr: string[], id: string) => (arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id]);
+
+    const saveAssignment = async () => {
+        if (!assignTarget || !ownerId) return;
+        setIsAssignSaving(true);
+        try {
+            await updateDoc(doc(db, 'users', assignTarget.id), {
+                assignedClasses: selectedClassIds,
+                assignedSubjects: selectedSubjectIds,
+                updatedAt: serverTimestamp()
+            });
+            setAssignmentsByUid((prev) => ({ ...prev, [assignTarget.id]: { classes: selectedClassIds, subjects: selectedSubjectIds } }));
+            closeAssignModal();
+        } catch (e) {
+            console.error(e);
+            alert(t('error'));
+        } finally {
+            setIsAssignSaving(false);
+        }
+    };
+
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!user) return;
+        if (!user || !ownerId) return;
         setIsSaving(true);
         try {
-            const roleLC = ((formData.role as any) || '').toString().toLowerCase().trim();
+            const businessType = user.businessType || (canManageStaff && (user.role as string)?.toLowerCase() === 'admin_ecole' ? 'school' : undefined);
             const newStaff = await recordStaff({
-                merchantId: schoolOwnerId!,
+                merchantId: ownerId,
                 name: formData.name,
                 email: formData.email,
                 phone: formData.phone,
-                role: formData.role,
+                role: isMicrofinanceMerchant ? 'Gérant' : formData.role,
                 branchId: formData.branchId,
-                category: user.businessType === 'school' ? formData.category : '',
-                className: roleLC === 'enseignant' ? formData.className : '',
-                subject: roleLC === 'enseignant' ? formData.subject : '',
-                businessType: user.businessType === 'school' ? 'school' : user.businessType
+                category: businessType === 'school' ? formData.category : '',
+                className: formData.role === 'Enseignant' ? formData.className : '',
+                subject: formData.role === 'Enseignant' ? formData.subject : '',
+                businessType: businessType || user.businessType,
+                ...(isMicrofinanceMerchant ? { microfinanceRole: formData.microfinanceRole } : {}),
             }, formData.password);
             setCreatedCredentials({ email: newStaff.email!, pass: newStaff.password! });
             await loadStaff();
             setIsModalOpen(false);
-            setFormData({ name: '', email: '', phone: '', role: user?.businessType === 'school' ? '' : 'Vendeur', branchId: '', category: '', className: '', subject: '', password: '' });
+            setFormData({ name: '', email: '', phone: '', role: isSchool ? '' : 'Vendeur', branchId: '', category: '', className: '', subject: '', password: '', microfinanceRole: 'mf_teller' });
         } catch (err: any) {
             alert(t('error'));
         } finally {
@@ -143,7 +265,8 @@ export default function StaffPage() {
             category: member.category || '',
             className: member.className || '',
             subject: member.subject || '',
-            password: '' // Don't show password for editing
+            password: '',
+            microfinanceRole: (member as Staff & { microfinanceRole?: string }).microfinanceRole || 'mf_teller',
         });
         setIsEditModalOpen(true);
     };
@@ -153,19 +276,19 @@ export default function StaffPage() {
         if (!editingStaff) return;
         setIsSaving(true);
         try {
-            const roleLC = ((formData.role as any) || '').toString().toLowerCase().trim();
             await updateStaff(editingStaff.id, {
                 name: formData.name,
                 phone: formData.phone,
-                role: formData.role,
+                role: isMicrofinanceMerchant ? 'Gérant' : formData.role,
                 branchId: formData.branchId,
-                category: user?.businessType === 'school' ? formData.category : '',
-                className: roleLC === 'enseignant' ? formData.className : '',
-                subject: roleLC === 'enseignant' ? formData.subject : ''
+                category: isSchool ? formData.category : '',
+                className: formData.role === 'Enseignant' ? formData.className : '',
+                subject: formData.role === 'Enseignant' ? formData.subject : '',
+                ...(isMicrofinanceMerchant ? { microfinanceRole: formData.microfinanceRole } : {}),
             });
             await loadStaff();
             setEditingStaff(null);
-            setFormData({ name: '', email: '', phone: '', role: user?.businessType === 'school' ? '' : 'Vendeur', branchId: '', category: '', className: '', subject: '', password: '' });
+            setFormData({ name: '', email: '', phone: '', role: isSchool ? '' : 'Vendeur', branchId: '', category: '', className: '', subject: '', password: '', microfinanceRole: 'mf_teller' });
         } catch (err) {
             alert(t('error'));
         } finally {
@@ -173,12 +296,31 @@ export default function StaffPage() {
         }
     };
 
-    // Allow School Owner/Admin to manage staff as well
-    const roleLC = ((user as any)?.role || '').toString().toLowerCase().trim();
-    const isSchool = user?.businessType === 'school' || !!(user as any)?.schoolId;
-    const canManageStaff = user?.role === 'merchant' || (isSchool && roleLC === 'admin_ecole');
+    const handleStaffPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file || !editingStaff || !ownerId || !storage) return;
+        setStaffPhotoUploading(true);
+        setStaffPhotoUploadSuccess(false);
+        if (staffPhotoInputRef.current) staffPhotoInputRef.current.value = '';
+        try {
+            const compressed = await processImageForUpload(file);
+            const path = `staff_photos/${ownerId}/${editingStaff.id}.jpg`;
+            const storageRef = ref(storage, path);
+            await uploadBytes(storageRef, compressed, { contentType: 'image/jpeg' });
+            const photoURL = await getDownloadURL(storageRef);
+            await updateStaff(editingStaff.id, { photoURL });
+            setEditingStaff((prev) => (prev ? { ...prev, photoURL } : null));
+            setStaff((prev) => prev.map((s) => (s.id === editingStaff.id ? { ...s, photoURL } : s)));
+            setStaffPhotoUploadSuccess(true);
+            setTimeout(() => setStaffPhotoUploadSuccess(false), 2200);
+        } catch (err) {
+            console.error(err);
+        } finally {
+            setStaffPhotoUploading(false);
+        }
+    };
 
-    if (!user || !canManageStaff) return (
+    if (!user || !canAccessSchoolStaffPage(user)) return (
         <div className="h-full flex items-center justify-center">
             <div className="text-center p-12 bg-[#112240] rounded-3xl border border-red-500/20 max-w-md">
                 <AlertTriangle size={40} className="mx-auto text-red-500 mb-4" />
@@ -199,20 +341,36 @@ export default function StaffPage() {
                     </div>
                     <h1 className="text-3xl font-black text-white tracking-tight">{t('my_personnel')}</h1>
                     <p className="text-gray-400 mt-2 font-medium">
-                        {user.businessType === 'school' ? "Gérez vos enseignants, administratifs et agents de service pour le suivi de l'établissement" : t('manage_staff_desc')}
+                        {isSchool
+                            ? canManageStaff
+                                ? "Gérez vos enseignants, administratifs et agents de service pour le suivi de l'établissement"
+                                : "Consultez le personnel et attribuez les classes et matières aux enseignants."
+                            : t('manage_staff_desc')}
                     </p>
                 </div>
 
-                <button
-                    onClick={() => setIsModalOpen(true)}
-                    className="bg-[#FF8C00] hover:bg-[#E67E00] text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(255,140,0,0.3)] flex items-center justify-center gap-3"
-                >
-                    <UserPlus size={20} />
-                    {user.businessType === 'school' ? "Ajouter un Membre du Personnel" : t('add_employee')}
-                </button>
+                {canManageStaff ? (
+                    <button
+                        onClick={() => setIsModalOpen(true)}
+                        className="bg-[#FF8C00] hover:bg-[#E67E00] text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(255,140,0,0.3)] flex items-center justify-center gap-3"
+                    >
+                        <UserPlus size={20} />
+                        {isSchool ? "Ajouter un Membre du Personnel" : t('add_employee')}
+                    </button>
+                ) : null}
             </div>
 
             {/* Staff List */}
+            <CollapsibleSection
+                title={isSchool ? "Membres du Personnel" : "Équipe"}
+                icon={<Users size={16} />}
+                defaultOpen={true}
+                badge={
+                    staff.length > 0
+                        ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-gray-300 font-bold">{staff.length}</span>
+                        : undefined
+                }
+            >
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {loading ? (
                     <div className="col-span-full py-20 flex justify-center">
@@ -222,7 +380,7 @@ export default function StaffPage() {
                     <div className="col-span-full bg-[#112240]/40 rounded-3xl border border-blue-900/20 p-20 text-center">
                         <Users size={40} className="mx-auto text-gray-600 mb-4" />
                         <p className="text-gray-500 font-bold uppercase tracking-widest text-xs">
-                            {user.businessType === 'school' ? "Aucun membre du personnel enregistré" : t('no_employee_recorded')}
+                            {isSchool ? "Aucun membre du personnel enregistré" : t('no_employee_recorded')}
                         </p>
                     </div>
                 ) : (
@@ -231,7 +389,20 @@ export default function StaffPage() {
                             key={member.id}
                             initial={{ opacity: 0, y: 20 }}
                             animate={{ opacity: 1, y: 0 }}
-                            className="bg-[#112240] p-6 rounded-[2rem] border border-blue-900/10 hover:border-[#FF8C00]/30 transition-all group relative overflow-hidden shadow-xl"
+                            onClick={() => {
+                                if (
+                                    isSchool &&
+                                    canAssignTeachers &&
+                                    ASSIGNABLE_SCHOOL_TEACHER_ROLES.has(member.role)
+                                ) {
+                                    void openAssignModal(member);
+                                }
+                            }}
+                            className={`bg-[#112240] p-6 rounded-[2rem] border border-blue-900/10 hover:border-[#FF8C00]/30 transition-all group relative overflow-hidden shadow-xl ${
+                                isSchool && canAssignTeachers && ASSIGNABLE_SCHOOL_TEACHER_ROLES.has(member.role)
+                                    ? 'cursor-pointer'
+                                    : ''
+                            }`}
                         >
                             <div className="absolute top-0 right-0 p-6 opacity-[0.03] scale-[2.5] pointer-events-none group-hover:scale-[2.8] transition-transform text-white">
                                 <Users />
@@ -242,7 +413,7 @@ export default function StaffPage() {
                                     <span className="text-lg">{member.name.charAt(0).toUpperCase()}</span>
                                 </div>
                                     <div className="flex items-center gap-2">
-                                        {user.businessType === 'school' && member.category && (
+                                        {isSchool && member.category && (
                                             <div className="bg-purple-900/30 px-3 py-1.5 rounded-lg border border-purple-500/20">
                                                 <span className="text-[9px] font-black uppercase tracking-widest text-purple-400">
                                                     {member.category}
@@ -251,7 +422,7 @@ export default function StaffPage() {
                                         )}
                                         <div className="bg-[#0A192F] px-4 py-1.5 rounded-lg border border-blue-900/30">
                                             <span className="text-[10px] font-black uppercase tracking-tighter text-white">
-                                                {user.businessType === 'school' 
+                                                {isSchool 
                                                     ? member.role
                                                     : member.role === 'Vendeur' ? t('role_seller') : member.role === 'Gérant' ? t('role_manager') : t('role_agent_staff')
                                                 }
@@ -269,7 +440,7 @@ export default function StaffPage() {
                                                 )}
                                             </div>
                                         ) : (
-                                            user.businessType !== 'school' && (
+                                            !isSchool && (
                                                 <div className="bg-blue-500/10 px-4 py-1.5 rounded-lg border border-blue-500/10">
                                                     <span className="text-[10px] font-black uppercase tracking-tighter text-blue-400">
                                                         {member.branchId ? (branches.find(b => b.id === member.branchId)?.name || t('branch_badge')) : t('main_office')}
@@ -278,21 +449,31 @@ export default function StaffPage() {
                                             )
                                         )}
                                     </div>
-                                <div className="flex gap-2 relative z-10 transition-opacity">
-                                    <button
-                                        onClick={() => handleEdit(member)}
-                                        className="p-2 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 rounded-lg transition-colors"
-                                    >
-                                        <Edit size={14} />
-                                    </button>
-                                    <button
-                                        onClick={() => handleDelete(member.id)}
-                                        disabled={isDeleting === member.id}
-                                        className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors"
-                                    >
-                                        {isDeleting === member.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                                    </button>
-                                </div>
+                                {canManageStaff ? (
+                                    <div className="flex gap-2 relative z-10 transition-opacity">
+                                        <button
+                                            type="button"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleEdit(member);
+                                            }}
+                                            className="p-2 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 rounded-lg transition-colors"
+                                        >
+                                            <Edit size={14} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleDelete(member.id);
+                                            }}
+                                            disabled={isDeleting === member.id}
+                                            className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors"
+                                        >
+                                            {isDeleting === member.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                                        </button>
+                                    </div>
+                                ) : null}
                             </div>
 
                             <div className="relative z-10 space-y-4">
@@ -315,11 +496,190 @@ export default function StaffPage() {
                                         </div>
                                     )}
                                 </div>
+
+                                {/* Affectation (Admin Ecole) */}
+                                {isSchool && (
+                                    <div className="bg-[#0A192F]/40 p-3 rounded-xl border border-blue-900/10">
+                                        <div className="flex items-center justify-between gap-3">
+                                            <p className="text-[10px] font-black uppercase tracking-[0.28em] text-gray-500">Affectation</p>
+                                            {canAssignTeachers && ASSIGNABLE_SCHOOL_TEACHER_ROLES.has(member.role) && (
+                                                <span className="text-[9px] font-black uppercase tracking-widest text-[#FF8C00]">Cliquer pour attribuer</span>
+                                            )}
+                                        </div>
+                                        <div className="mt-3 space-y-3">
+                                            <div className="flex flex-wrap gap-2">
+                                                <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Classes</span>
+                                                {(assignmentsByUid[member.id]?.classes || []).length === 0 ? (
+                                                    <span className="text-[10px] font-bold text-gray-500">Aucune</span>
+                                                ) : (
+                                                    (assignmentsByUid[member.id]?.classes || []).slice(0, 6).map((cid) => (
+                                                        <span
+                                                            key={cid}
+                                                            className="text-[9px] font-black uppercase tracking-widest bg-blue-500/10 text-blue-300 border border-blue-500/20 px-2.5 py-1 rounded-full"
+                                                        >
+                                                            {classNameById[cid] || cid}
+                                                        </span>
+                                                    ))
+                                                )}
+                                                {(assignmentsByUid[member.id]?.classes || []).length > 6 && (
+                                                    <span className="text-[9px] font-black uppercase tracking-widest bg-white/5 text-gray-300 border border-white/10 px-2.5 py-1 rounded-full">
+                                                        +{(assignmentsByUid[member.id]?.classes || []).length - 6}
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            <div className="flex flex-wrap gap-2">
+                                                <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Matières</span>
+                                                {(assignmentsByUid[member.id]?.subjects || []).length === 0 ? (
+                                                    <span className="text-[10px] font-bold text-gray-500">Aucune</span>
+                                                ) : (
+                                                    (assignmentsByUid[member.id]?.subjects || []).slice(0, 6).map((sid) => (
+                                                        <span
+                                                            key={sid}
+                                                            className="text-[9px] font-black uppercase tracking-widest bg-teal-500/10 text-teal-300 border border-teal-500/20 px-2.5 py-1 rounded-full"
+                                                        >
+                                                            {subjectNameById[sid] || sid}
+                                                        </span>
+                                                    ))
+                                                )}
+                                                {(assignmentsByUid[member.id]?.subjects || []).length > 6 && (
+                                                    <span className="text-[9px] font-black uppercase tracking-widest bg-white/5 text-gray-300 border border-white/10 px-2.5 py-1 rounded-full">
+                                                        +{(assignmentsByUid[member.id]?.subjects || []).length - 6}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                         </motion.div>
                     ))
                 )}
             </div>
+            </CollapsibleSection>
+
+            {/* Attribution classes & matières (admin école + préfet des études) */}
+            <AnimatePresence>
+                {isAssignOpen && assignTarget && (
+                    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+                        <motion.div
+                            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                            onClick={closeAssignModal}
+                            className="absolute inset-0 bg-[#0A192F]/90 backdrop-blur-xl"
+                        />
+                        <motion.div
+                            initial={{ opacity: 0, scale: 0.96, y: 16 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.96, y: 16 }}
+                            className="relative w-full max-w-2xl bg-[#112240] rounded-[2.5rem] shadow-2xl overflow-hidden border border-[#FF8C00]/20"
+                        >
+                            <div className="p-8 border-b border-blue-900/20 flex items-start justify-between gap-4">
+                                <div>
+                                    <h2 className="text-xl md:text-2xl font-black text-white uppercase tracking-tight">
+                                        Attribution des Classes & Matières
+                                    </h2>
+                                    <p className="text-gray-400 text-sm mt-2">
+                                        <span className="font-black text-white">{assignTarget.name}</span> — {assignTarget.role}
+                                    </p>
+                                </div>
+                                <button
+                                    onClick={closeAssignModal}
+                                    className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-black"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+
+                            <div className="p-8 space-y-7">
+                                <div>
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <GraduationCap className="text-[#FF8C00]" size={18} />
+                                        <p className="text-[10px] font-black uppercase tracking-[0.3em] text-gray-500">Classes (multi-sélection)</p>
+                                    </div>
+                                    <div className="bg-[#0A192F]/60 border border-blue-900/30 rounded-2xl p-4 max-h-[220px] overflow-auto">
+                                        {schoolClasses.length === 0 ? (
+                                            <p className="text-gray-500 font-bold text-sm">Aucune classe trouvée. Créez-les d’abord dans Bulletins.</p>
+                                        ) : (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                {schoolClasses.map((c) => {
+                                                    const checked = selectedClassIds.includes(c.id);
+                                                    return (
+                                                        <button
+                                                            key={c.id}
+                                                            type="button"
+                                                            onClick={() => setSelectedClassIds((prev) => toggleInArray(prev, c.id))}
+                                                            className={`flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border transition-all ${checked ? 'bg-[#FF8C00]/15 border-[#FF8C00]/30' : 'bg-[#112240] border-blue-900/20 hover:border-blue-500/30'}`}
+                                                        >
+                                                            <span className="text-white font-black">{c.name}</span>
+                                                            <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-1 rounded-full border ${checked ? 'text-[#FF8C00] border-[#FF8C00]/30 bg-[#FF8C00]/10' : 'text-gray-400 border-white/10 bg-white/5'}`}>
+                                                                {checked ? 'OK' : 'Choisir'}
+                                                            </span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className={`${selectedClassIds.length === 0 ? 'opacity-50 pointer-events-none' : ''}`}>
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <BookOpen className="text-teal-400" size={18} />
+                                        <p className="text-[10px] font-black uppercase tracking-[0.3em] text-gray-500">Matières (cocher)</p>
+                                    </div>
+                                    <div className="bg-[#0A192F]/60 border border-blue-900/30 rounded-2xl p-4 max-h-[240px] overflow-auto">
+                                        {schoolSubjects.length === 0 ? (
+                                            <p className="text-gray-500 font-bold text-sm">Aucune matière trouvée. Créez-les d’abord dans Bulletins.</p>
+                                        ) : (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                {schoolSubjects.map((s) => {
+                                                    const checked = selectedSubjectIds.includes(s.id);
+                                                    return (
+                                                        <button
+                                                            key={s.id}
+                                                            type="button"
+                                                            onClick={() => setSelectedSubjectIds((prev) => toggleInArray(prev, s.id))}
+                                                            className={`flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border transition-all ${checked ? 'bg-teal-500/10 border-teal-500/25' : 'bg-[#112240] border-blue-900/20 hover:border-blue-500/30'}`}
+                                                        >
+                                                            <div className="text-left">
+                                                                <p className="text-white font-black">{s.name}</p>
+                                                                <p className="text-[10px] text-gray-500 font-bold">Poids {s.weight ?? 1} • Max {s.maxPoints ?? 20}</p>
+                                                            </div>
+                                                            <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-1 rounded-full border ${checked ? 'text-teal-300 border-teal-500/25 bg-teal-500/10' : 'text-gray-400 border-white/10 bg-white/5'}`}>
+                                                                {checked ? 'OK' : 'Choisir'}
+                                                            </span>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                    {selectedClassIds.length === 0 && (
+                                        <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mt-2">Sélectionnez au moins une classe pour activer les matières.</p>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="p-8 border-t border-blue-900/20 flex items-center justify-end gap-3">
+                                <button
+                                    onClick={closeAssignModal}
+                                    className="px-5 py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-black uppercase tracking-widest text-xs"
+                                >
+                                    Annuler
+                                </button>
+                                <button
+                                    onClick={saveAssignment}
+                                    disabled={isAssignSaving}
+                                    className="px-6 py-3 rounded-2xl bg-[#FF8C00] hover:bg-orange-600 text-white font-black uppercase tracking-widest text-xs shadow-[0_10px_30px_rgba(255,140,0,0.25)] flex items-center gap-2 disabled:opacity-60"
+                                >
+                                    {isAssignSaving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                                    Enregistrer
+                                </button>
+                            </div>
+                        </motion.div>
+                    </div>
+                )}
+            </AnimatePresence>
 
             {/* Create Modal */}
             <AnimatePresence>
@@ -339,7 +699,7 @@ export default function StaffPage() {
                             <div className="p-8">
                                 <h2 className="text-2xl font-black text-white mb-6 flex items-center gap-3">
                                     <UserPlus size={24} className="text-[#FF8C00]" />
-                                    {user?.businessType === 'school' ? "Nouveau Membre du Personnel" : t('new_employee')}
+                                    {isSchool ? "Nouveau Membre du Personnel" : t('new_employee')}
                                 </h2>
 
                                 <form onSubmit={handleSave} className="space-y-6">
@@ -387,7 +747,7 @@ export default function StaffPage() {
                                         />
                                     </div>
 
-                                    {user?.businessType !== 'school' && (
+                                    {!isSchool && (
                                         <div>
                                             <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">{t('branch_assignment')}</label>
                                             <select
@@ -404,7 +764,7 @@ export default function StaffPage() {
                                         </div>
                                     )}
 
-                                    {user?.businessType === 'school' && (
+                                    {isSchool && (
                                         <div>
                                             <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">Catégorie</label>
                                             <select
@@ -423,38 +783,69 @@ export default function StaffPage() {
                                         </div>
                                     )}
 
-                                    {(!user?.businessType || user.businessType !== 'school' || formData.category) && (
+                                    {(!isSchool || formData.category) && (
                                         <div>
-                                            <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">{user?.businessType === 'school' ? 'Fonction' : t('role_label')}</label>
-                                            <div className="flex flex-wrap gap-4">
-                                                {(user?.businessType === 'school'
-                                                    ? (formData.category === 'Direction' ? [{ v: 'directeur', l: 'Directeur' }, { v: 'proviseur adjoint', l: 'Proviseur adjoint' }]
-                                                        : formData.category === 'Administration' ? [{ v: 'comptable', l: 'Comptable' }, { v: 'secrétaire', l: 'Secrétaire' }]
-                                                            : formData.category === 'Pédagogie' ? [{ v: 'préfet des études', l: 'Préfet des études' }, { v: 'coordinateur', l: 'Coordinateur' }, { v: 'enseignant', l: 'Enseignant' }]
-                                                                : formData.category === 'Vie Scolaire' ? [{ v: 'surveillant', l: 'Surveillant' }, { v: 'gardien de sécurité', l: 'Gardien de sécurité' }]
-                                                                    : formData.category === 'Services' ? [{ v: 'bibliothécaire', l: 'Bibliothécaire' }, { v: 'laborantin', l: 'Laborantin' }, { v: 'agent de maintenance', l: 'Agent de maintenance' }]
-                                                                        : [])
-                                                    : [{ v: 'Vendeur', l: 'Vendeur' }, { v: 'Gérant', l: 'Gérant' }, { v: 'agent', l: 'agent' }]
-                                                ).map(({ v, l }: any) => (
-                                                    <button
-                                                        key={v}
-                                                        type="button"
-                                                        onClick={() => setFormData({ ...formData, role: v as any, className: '', subject: '' })}
-                                                        className={cn(
-                                                            "px-6 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
-                                                            formData.role === v
-                                                                ? "bg-[#FF8C00] text-white"
-                                                                : "bg-[#0A192F] text-gray-400 hover:text-white border border-blue-900/30"
-                                                        )}
-                                                    >
-                                                        {l}
-                                                    </button>
-                                                ))}
-                                            </div>
+                                            <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">
+                                                {isSchool ? 'Fonction' : isMicrofinanceMerchant ? 'Rôle microfinance' : t('role_label')}
+                                            </label>
+                                            {isSchool ? (
+                                                <div className="flex flex-wrap gap-4">
+                                                    {(formData.category === 'Direction' ? ['Directeur', 'Proviseur adjoint']
+                                                        : formData.category === 'Administration' ? ['Comptable', 'Secrétaire']
+                                                        : formData.category === 'Pédagogie' ? ['Préfet des études', 'Coordinateur', 'Enseignant']
+                                                        : formData.category === 'Vie Scolaire' ? ['Surveillant', 'Gardien de sécurité']
+                                                        : formData.category === 'Services' ? ['Bibliothécaire', 'Laborantin', 'Agent de maintenance']
+                                                        : []
+                                                    ).map((role) => (
+                                                        <button
+                                                            key={role}
+                                                            type="button"
+                                                            onClick={() => setFormData({ ...formData, role: role as any, className: '', subject: '' })}
+                                                            className={cn(
+                                                                "px-6 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
+                                                                formData.role === role
+                                                                    ? "bg-[#FF8C00] text-white"
+                                                                    : "bg-[#0A192F] text-gray-400 hover:text-white border border-blue-900/30"
+                                                            )}
+                                                        >
+                                                            {role}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            ) : isMicrofinanceMerchant ? (
+                                                <select
+                                                    required
+                                                    value={formData.microfinanceRole}
+                                                    onChange={(e) => setFormData({ ...formData, microfinanceRole: e.target.value })}
+                                                    className="w-full bg-[#0A192F] border border-violet-900/30 rounded-2xl px-5 py-4 text-white font-bold outline-none focus:border-violet-500 transition-colors appearance-none cursor-pointer"
+                                                >
+                                                    {MF_STAFF_ROLES.map((r) => (
+                                                        <option key={r} value={r}>{translateMicrofinanceStaffRole(t, r)}</option>
+                                                    ))}
+                                                </select>
+                                            ) : (
+                                                <div className="flex flex-wrap gap-4">
+                                                    {(['Vendeur', 'Gérant', 'agent'] as const).map((role) => (
+                                                        <button
+                                                            key={role}
+                                                            type="button"
+                                                            onClick={() => setFormData({ ...formData, role: role as any, className: '', subject: '' })}
+                                                            className={cn(
+                                                                "px-6 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
+                                                                formData.role === role
+                                                                    ? "bg-[#FF8C00] text-white"
+                                                                    : "bg-[#0A192F] text-gray-400 hover:text-white border border-blue-900/30"
+                                                            )}
+                                                        >
+                                                            {role}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
 
-                                    {((formData.role as any) || '').toString().toLowerCase().trim() === 'enseignant' && (
+                                    {formData.role === 'Enseignant' && (
                                         <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="space-y-4 pt-2">
                                             <div>
                                                 <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">Classe assignée</label>
@@ -520,7 +911,7 @@ export default function StaffPage() {
                             <div className="p-8">
                                 <h2 className="text-2xl font-black text-white mb-6 flex items-center gap-3">
                                     <Edit size={24} className="text-[#FF8C00]" />
-                                    {user?.businessType === 'school' ? "Modifier le Membre" : t('edit_employee')}
+                                    {isSchool ? "Modifier le Membre" : t('edit_employee')}
                                 </h2>
 
                                 <form onSubmit={handleUpdate} className="space-y-6">
@@ -544,7 +935,7 @@ export default function StaffPage() {
                                         />
                                     </div>
 
-                                    {user?.businessType !== 'school' && (
+                                    {!isSchool && (
                                         <div>
                                             <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">{t('branch_assignment')}</label>
                                             <select
@@ -561,7 +952,7 @@ export default function StaffPage() {
                                         </div>
                                     )}
 
-                                    {user?.businessType === 'school' && (
+                                    {isSchool && (
                                         <div>
                                             <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">Catégorie</label>
                                             <select
@@ -580,34 +971,65 @@ export default function StaffPage() {
                                         </div>
                                     )}
 
-                                    {(!user?.businessType || user.businessType !== 'school' || formData.category) && (
+                                    {(!isSchool || formData.category) && (
                                         <div>
-                                            <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">{user?.businessType === 'school' ? 'Fonction' : t('role_label')}</label>
-                                            <div className="flex flex-wrap gap-4">
-                                                {(user?.businessType === 'school' 
-                                                    ? (formData.category === 'Direction' ? ['Directeur', 'Proviseur adjoint']
-                                                    : formData.category === 'Administration' ? ['Comptable', 'Secrétaire']
-                                                    : formData.category === 'Pédagogie' ? ['Préfet des études', 'Coordinateur', 'Enseignant']
-                                                    : formData.category === 'Vie Scolaire' ? ['Surveillant', 'Gardien de sécurité']
-                                                    : formData.category === 'Services' ? ['Bibliothécaire', 'Laborantin', 'Agent de maintenance']
-                                                    : [])
-                                                    : ['Vendeur', 'Gérant', 'agent']
-                                                ).map((role) => (
-                                                    <button
-                                                        key={role}
-                                                        type="button"
-                                                        onClick={() => setFormData({ ...formData, role: role as any, className: '', subject: '' })}
-                                                        className={cn(
-                                                            "px-6 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
-                                                            formData.role === role
-                                                                ? "bg-[#FF8C00] text-white"
-                                                                : "bg-[#0A192F] text-gray-400 hover:text-white border border-blue-900/30"
-                                                        )}
-                                                    >
-                                                        {role}
-                                                    </button>
-                                                ))}
-                                            </div>
+                                            <label className="text-[10px] font-black uppercase text-gray-500 mb-2 block tracking-widest">
+                                                {isSchool ? 'Fonction' : isMicrofinanceMerchant ? 'Rôle microfinance' : t('role_label')}
+                                            </label>
+                                            {isSchool ? (
+                                                <div className="flex flex-wrap gap-4">
+                                                    {(formData.category === 'Direction' ? ['Directeur', 'Proviseur adjoint']
+                                                        : formData.category === 'Administration' ? ['Comptable', 'Secrétaire']
+                                                        : formData.category === 'Pédagogie' ? ['Préfet des études', 'Coordinateur', 'Enseignant']
+                                                        : formData.category === 'Vie Scolaire' ? ['Surveillant', 'Gardien de sécurité']
+                                                        : formData.category === 'Services' ? ['Bibliothécaire', 'Laborantin', 'Agent de maintenance']
+                                                        : []
+                                                    ).map((role) => (
+                                                        <button
+                                                            key={role}
+                                                            type="button"
+                                                            onClick={() => setFormData({ ...formData, role: role as any, className: '', subject: '' })}
+                                                            className={cn(
+                                                                "px-6 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
+                                                                formData.role === role
+                                                                    ? "bg-[#FF8C00] text-white"
+                                                                    : "bg-[#0A192F] text-gray-400 hover:text-white border border-blue-900/30"
+                                                            )}
+                                                        >
+                                                            {role}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            ) : isMicrofinanceMerchant ? (
+                                                <select
+                                                    required
+                                                    value={formData.microfinanceRole}
+                                                    onChange={(e) => setFormData({ ...formData, microfinanceRole: e.target.value })}
+                                                    className="w-full bg-[#0A192F] border border-violet-900/30 rounded-2xl px-5 py-4 text-white font-bold outline-none focus:border-violet-500 transition-colors appearance-none cursor-pointer"
+                                                >
+                                                    {MF_STAFF_ROLES.map((r) => (
+                                                        <option key={r} value={r}>{translateMicrofinanceStaffRole(t, r)}</option>
+                                                    ))}
+                                                </select>
+                                            ) : (
+                                                <div className="flex flex-wrap gap-4">
+                                                    {(['Vendeur', 'Gérant', 'agent'] as const).map((role) => (
+                                                        <button
+                                                            key={role}
+                                                            type="button"
+                                                            onClick={() => setFormData({ ...formData, role: role as any, className: '', subject: '' })}
+                                                            className={cn(
+                                                                "px-6 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all",
+                                                                formData.role === role
+                                                                    ? "bg-[#FF8C00] text-white"
+                                                                    : "bg-[#0A192F] text-gray-400 hover:text-white border border-blue-900/30"
+                                                            )}
+                                                        >
+                                                            {role}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
 

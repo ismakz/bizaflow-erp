@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { useTranslation } from "@/lib/i18n-context";
 import { motion, AnimatePresence } from "framer-motion";
+import { CollapsibleSection } from "@/components/ui/CollapsibleSection";
 import {
     db,
     ACCOUNTS,
@@ -57,17 +58,12 @@ export default function TreasuryPage() {
     });
     const [isTransferLoading, setIsTransferLoading] = useState(false);
 
-    const treasuryOwnerId =
-        user?.businessType === 'school'
-            ? ((user as any).schoolId || user.uid)
-            : user?.uid;
-
     useEffect(() => {
-        if (!treasuryOwnerId) return;
+        if (!user?.uid) return;
 
         // Listen for treasury accounts
         const unsubAccounts = onSnapshot(
-            collection(db, "users", treasuryOwnerId, "treasury"),
+            collection(db, "users", user.uid, "treasury"),
             (snap) => {
                 const accs: Record<string, TreasuryAccount> = {};
                 snap.docs.forEach(d => {
@@ -80,7 +76,7 @@ export default function TreasuryPage() {
 
         // Listen for recent movements
         const qMovements = query(
-            collection(db, "users", treasuryOwnerId, "treasury_movements"),
+            collection(db, "users", user.uid, "treasury_movements"),
             orderBy("timestamp", "desc"),
             limit(20)
         );
@@ -92,11 +88,11 @@ export default function TreasuryPage() {
             unsubAccounts();
             unsubMovements();
         };
-    }, [treasuryOwnerId]);
+    }, [user?.uid]);
 
     const handleInternalTransfer = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!treasuryOwnerId) return;
+        if (!user?.uid) return;
 
         const amount = parseFloat(transferData.amount);
         if (isNaN(amount) || amount <= 0) return;
@@ -109,7 +105,7 @@ export default function TreasuryPage() {
 
         setIsTransferLoading(true);
         try {
-            await recordInternalTransfer(treasuryOwnerId, transferData.from, transferData.to, amount);
+            await recordInternalTransfer(user.uid, transferData.from, transferData.to, amount);
             setIsTransferModalOpen(false);
             setTransferData({ ...transferData, amount: "" });
             setShowSuccessToast(true);
@@ -154,6 +150,11 @@ export default function TreasuryPage() {
             </div>
 
             {/* Account Cards */}
+            <CollapsibleSection
+                title="Comptes de Trésorerie"
+                icon={<Wallet size={16} />}
+                defaultOpen={true}
+            >
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                 {accountList.map((acc) => (
                     <motion.div
@@ -179,8 +180,19 @@ export default function TreasuryPage() {
                     </motion.div>
                 ))}
             </div>
+            </CollapsibleSection>
 
             {/* Movements & Balance View */}
+            <CollapsibleSection
+                title="Activité Récente"
+                icon={<Clock size={16} />}
+                defaultOpen={false}
+                badge={
+                    movements.length > 0
+                        ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 text-gray-300 font-bold">{movements.length}</span>
+                        : undefined
+                }
+            >
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
                 {/* Recent Movements */}
                 <div className="lg:col-span-2 bg-[#112240]/40 rounded-3xl border border-blue-900/20 p-8 shadow-xl">
@@ -242,6 +254,7 @@ export default function TreasuryPage() {
                     </div>
                 </div>
             </div>
+            </CollapsibleSection>
 
             {/* Internal Transfer Modal */}
             <AnimatePresence>

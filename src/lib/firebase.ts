@@ -3,6 +3,10 @@ import { getAuth } from "firebase/auth";
 import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import {
     getFirestore,
+    initializeFirestore,
+    memoryLocalCache,
+    persistentLocalCache,
+    persistentMultipleTabManager,
     doc,
     setDoc,
     getDoc,
@@ -16,9 +20,9 @@ import {
     runTransaction,
     updateDoc,
     deleteDoc,
+    deleteField,
     writeBatch,
     orderBy,
-    enableIndexedDbPersistence,
     onSnapshot,
     addDoc,
     DocumentSnapshot,
@@ -37,30 +41,53 @@ export const DIRECTOR_COMMISSION = 0.10; // 5% of 2.00
 export const SUBSCRIPTION_UNIT_PRICE = 2.00;
 
 export const PLAN_PRICES = {
-    standard: 2.00,
-    business: 20.00,
-    industry: 35.00
-};
+    standard: 2.0,
+    business:   20.0,
+    /** Supermarches et grandes alimentations -- Multi-POS, Rayons, Sessions de caisse. */
+    supermarket: 30.0,
+    industry:   35.0,
+    /** Licence mensuelle de référence établissement scolaire (facturation souvent par blocs 1–12 mois). */
+    school: 50.0,
+    /** Module AVEC — coopératives d’épargne et de crédit. */
+    avec: 5.0,
+    /** Microfinance / Institution de Micro-Crédit - COBAC/BCC compliant. */
+    microfinance: 100.0,
+} as const;
+
+export type SubscriptionPlanKey = keyof typeof PLAN_PRICES;
 
 /**
- * Helper to determine a merchant's plan based on various fields
+ * Plan tarifaire dérivé du profil (ne confond pas avec le rôle ERP : chaque businessType garde ses écrans).
  */
-export const getMerchantPlan = (merchant: UserProfile | any) => {
-    if (merchant.plan_type) return merchant.plan_type;
-    if (merchant.selectedPlan) {
-        if (merchant.selectedPlan === 'expansion') return 'business';
-        return merchant.selectedPlan;
+export const getMerchantPlan = (merchant: UserProfile | any): SubscriptionPlanKey => {
+    if (merchant.businessType === "school") return "school";
+    if (merchant.businessType === "avec") return "avec";
+    if (merchant.businessType === "supermarket") return "supermarket";
+    if (merchant.businessType === "microfinance") return "microfinance";
+    const pt = merchant.plan_type as string | undefined;
+    if (pt) {
+        if (pt in PLAN_PRICES) return pt as SubscriptionPlanKey;
+        const ptLc = pt.toLowerCase();
+        if (ptLc in PLAN_PRICES) return ptLc as SubscriptionPlanKey;
     }
-    if (merchant.businessType === 'production') return 'industry';
-    if (merchant.businessType === 'business') return 'business';
-    return 'standard';
+    if (merchant.selectedPlan) {
+        if (merchant.selectedPlan === "expansion") return "business";
+        const sp = merchant.selectedPlan as string;
+        if (sp in PLAN_PRICES) return sp as SubscriptionPlanKey;
+        const spLc = sp.toLowerCase();
+        if (spLc in PLAN_PRICES) return spLc as SubscriptionPlanKey;
+        if (sp === "standard" || spLc === "standard") return "standard";
+    }
+    if (merchant.businessType === "production") return "industry";
+    if (merchant.businessType === "business") return "business";
+    return "standard";
 };
 
 /**
- * Helper to get price for a given plan name
+ * Prix mensuel de référence pour un plan (USD).
  */
-export const getPlanPrice = (plan: string) => {
-    return (PLAN_PRICES as any)[plan] || 2.00;
+export const getPlanPrice = (plan: string): number => {
+    return (PLAN_PRICES as Record<string, number>)[plan] ?? 2.0;
 };
 
 // OHADA Class 5 Treasury Accounts
@@ -114,6 +141,11 @@ const firebaseConfig = {
     appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
 };
 
+// During `next build` on Vercel, env vars might not be present (depending on configuration).
+// Avoid initializing Firebase if required values are missing, so the build can still succeed.
+const hasFirebaseEnv =
+    Object.values(firebaseConfig).every((v) => typeof v === "string" && v.trim().length > 0);
+
 // Runtime Validation for Production
 if (typeof window !== "undefined") {
     const missingKeys = Object.entries(firebaseConfig)
@@ -129,39 +161,85 @@ if (typeof window !== "undefined") {
     }
 }
 
-// Initialize Firebase
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const db = getFirestore(app);
-const storage = getStorage(app);
+// Initialize Firebase (only when env vars are available)
+const app = hasFirebaseEnv
+    ? getApps().length > 0
+        ? getApp()
+        : initializeApp(firebaseConfig)
+    : (null as any);
+const auth = hasFirebaseEnv ? getAuth(app) : (null as any);
+
+// Firestore: use persistent multi-tab cache in production so the app can work
+// offline and sync when online. In development, use in-memory cache only: the
+// IndexedDB + multi-tab layer is prone to INTERNAL ASSERTION / WatchChangeAggregator
+// errors with Next.js Fast Refresh and React Strict Mode.
+// In SSR (build time) we fall back to a plain Firestore instance.
+const db = hasFirebaseEnv
+    ? (() => {
+        // Only customize local cache on the client side.
+        if (typeof window !== "undefined") {
+            try {
+                const useMemoryOnly =
+                    process.env.NODE_ENV === "development" ||
+                    process.env.NEXT_PUBLIC_FIRESTORE_DEV_MEMORY === "1";
+                return initializeFirestore(app, {
+                    localCache: useMemoryOnly
+                        ? memoryLocalCache()
+                        : persistentLocalCache({
+                              tabManager: persistentMultipleTabManager(),
+                          }),
+                });
+            } catch (e: any) {
+                // initializeFirestore throws if Firestore was already initialized.
+                // Fall back to the existing instance.
+                console.warn("[Firestore] Already initialized, reusing existing instance:", e?.message);
+                return getFirestore(app);
+            }
+        }
+        return getFirestore(app);
+    })()
+    : (null as any);
+
+const storage = hasFirebaseEnv ? getStorage(app) : (null as any);
 
 export { app, auth, db, storage };
 
-// Enable Firestore Offline Persistence
-if (typeof window !== "undefined") {
-    // We wrap this in a way that it only runs once and handles the 'already started' error
-    // which can happen in Next.js HMR or due to early Firestore access.
-    try {
-        enableIndexedDbPersistence(db).catch((err) => {
-            if (err.code === 'failed-precondition') {
-                console.warn("Firestore persistence failed: Multiple tabs open.");
-            } else if (err.code === 'unimplemented') {
-                console.warn("Firestore persistence failed: Browser not supported.");
-            } else {
-                console.error("Firestore persistence error:", err);
-            }
-        });
-    } catch (e) {
-        console.warn("Firestore persistence could not be enabled (already started):", e);
-    }
-}
-
 // Initialize Secondary App for Staff Creation (to avoid signing out current user)
-export const secondaryApp = getApps().find(a => a.name === "Secondary") || initializeApp(firebaseConfig, "Secondary");
-export const secondaryAuth = getAuth(secondaryApp);
+export const secondaryApp = hasFirebaseEnv
+    ? getApps().find((a) => a.name === "Secondary") || initializeApp(firebaseConfig, "Secondary")
+    : (null as any);
+export const secondaryAuth = hasFirebaseEnv ? getAuth(secondaryApp) : (null as any);
+
+// Portail parent : Auth + Firestore isolés pour ne pas écraser la session ERP (email/mot de passe)
+export const parentPortalApp = hasFirebaseEnv
+    ? getApps().find((a) => a.name === "ParentPortal") || initializeApp(firebaseConfig, "ParentPortal")
+    : (null as any);
+export const parentPortalAuth = hasFirebaseEnv ? getAuth(parentPortalApp) : (null as any);
+export const parentPortalDb = hasFirebaseEnv ? getFirestore(parentPortalApp) : (null as any);
 
 // Types for ERP Hierarchy
-export type UserRole = 'CEO' | 'director' | 'agent' | 'merchant' | 'staff' | 'support' | 'member' | 'Enseignant' | 'Surveillant' | 'Comptable' | 'Directeur' | 'Proviseur adjoint' | 'Secrétaire' | 'Préfet des études' | 'Coordinateur' | 'Gardien de sécurité' | 'Bibliothécaire' | 'Laborantin' | 'Agent de maintenance';
+export type UserRole =
+    | 'CEO'
+    | 'director'
+    | 'agent'
+    | 'merchant'
+    | 'admin_mf'
+    | 'staff'
+    | 'support'
+    | 'member'
+    | 'employee'
+    | 'Enseignant'
+    | 'Surveillant'
+    | 'Comptable'
+    | 'Directeur'
+    | 'Proviseur adjoint'
+    | 'Secrétaire'
+    | 'Préfet des études'
+    | 'Coordinateur'
+    | 'Gardien de sécurité'
+    | 'Bibliothécaire'
+    | 'Laborantin'
+    | 'Agent de maintenance';
 
 export interface UserProfile {
     uid: string;
@@ -212,14 +290,57 @@ export interface UserProfile {
     status?: string; // New: System status (e.g. 'PAIEMENT REQUIS', 'ABONNEMENT ACTIF')
     code_parrain?: string; // New: Raw referral code captured during registration
     total_sales_count?: number;
-    businessType?: 'standard' | 'retail' | 'production' | 'business' | 'industry' | 'school' | 'avec'; // New: Business type
-    plan_type?: 'standard' | 'business' | 'industry'; // New: Explicit plan type
+    businessType?: 'standard' | 'retail' | 'production' | 'business' | 'industry' | 'supermarket' | 'school' | 'avec' | 'microfinance'; // New: Business type
+    plan_type?: SubscriptionPlanKey | string; // standard | business | industry | school | avec
     capital?: number;
     // New: AVEC Module
     hasAvecPremium?: boolean;
     // New: School Module
     subscriptionExpiresAt?: any;
     schoolId?: string;
+    // Subscription upgrade
+    pendingUpgradePlan?: SubscriptionPlanKey | string;
+    /** Rôle métier MF pour le personnel (`merchantId` = institution) — voir `microfinance-rbac.ts`. */
+    microfinanceRole?: string;
+    /** Suspend l’accès au module MF pour ce compte staff. */
+    microfinanceSuspended?: boolean;
+    /** Dernière activité sur le dashboard (écriture client, best-effort). */
+    mfLastActiveAt?: any;
+    /** Plafond demande / épargne (×) — institution MF (document marchand). */
+    mfMaxLoanVsSavingsMultiplier?: number;
+    /** Frais de dossier (% du capital) — institution MF. */
+    mfLoanFileFeePercent?: number;
+    /** Logo institution (reçus, PDF microfinance) — URL HTTPS recommandée. */
+    mfInstitutionLogoUrl?: string;
+    /** Couleur marque institution (dashboard + bandeaux reçus PDF/HTML). */
+    merchantBrandPrimaryColor?: string;
+    /** Couleur d’accent (boutons, liens). */
+    merchantBrandAccentColor?: string;
+    /** Profil sectoriel (Bizaflow Switch) : ajuste terminologie / règles indicatives. */
+    mfInstitutionSector?: 'market_mfi' | 'agricultural_coop' | 'school_bank';
+    /** Commission bureau de change portail membre (% du montant reçu). */
+    mfFxSpreadPercent?: number;
+    /** Taux RWF / USD (optionnel) pour portefeuille RWF. */
+    mfRwfUnitsPerUsd?: number;
+    /** Taux CDF / USD si la devise principale n’est pas CDF (portefeuille CDF). */
+    mfCdfUnitsPerUsd?: number;
+    /**
+     * Portail membre MF : ID document `mf_members/{id}` — avec `role: staff`, `merchantId` = institution,
+     * `microfinanceRole: mf_member_portal`.
+     */
+    mfPortalMemberId?: string;
+    /** Rôle dans le module RH institutionnel (`staff` rattaché au marchand). */
+    hrInstitutionRole?: 'hr_manager' | 'accountant';
+    /**
+     * Portail employé (self-service) : `role: employee`, fiche `employees/{hrEmployeeId}`.
+     * `companyId` (recommandé) ou `hrInstitutionId` = UID du marchand / institution.
+     */
+    hrEmployeeId?: string;
+    hrInstitutionId?: string;
+    /** Entreprise — filtrage strict portail `/dashboard/my-space` (défaut : même valeur que `hrInstitutionId`). */
+    companyId?: string;
+    /** Langue préférée (ex. `fr`, `en`) — portail employé / persistance profil. */
+    preferredLanguage?: string;
 }
 
 export interface Branch {
@@ -239,6 +360,8 @@ export interface AvecGroup {
     name: string;
     description?: string;
     sharePrice: number; // Prix d'une part
+    /** Cotisation cas social obligatoire par membre à chaque achat de parts (séance), versée au fonds social */
+    casSocialPerSession?: number;
     interestRate: number; // Taux d'intérêt pour les crédits (ex: 5% = 0.05)
     meetingFrequency?: 'Hebdomadaire' | 'Mensuelle'; // Fréquence des réunions
     totalSocialFund: number; // Fonds social total
@@ -277,6 +400,8 @@ export interface AvecLoan {
     memberId: string;
     memberName: string;
     amount: number;
+    /** Taux décimal (ex. 0.05 pour 5 %) */
+    interestRate?: number;
     interestAmount: number; // Montant total des intérêts
     totalToRepay: number; // amount + interestAmount
     amountRepaid: number;
@@ -333,7 +458,10 @@ export interface Staff {
     className?: string;
     subject?: string;
     businessType?: string;
+    photoURL?: string;
     createdAt: any;
+    microfinanceRole?: string;
+    microfinanceSuspended?: boolean;
 }
 
 export interface Product {
@@ -352,6 +480,7 @@ export interface Product {
     alertLevel?: number;
     category?: string;
     barcode?: string;
+    aisle?: string;
     updatedAt: any;
     createdAt?: any;
     branchId?: string; // ID of the branch this stock belongs to
@@ -739,9 +868,8 @@ export const recordSaleAndDistributeRoyalty = async (merchantId: string, paidAmo
 };
 
 /**
- * Atomically record a school subscription payment and distribute commissions
- * Agent: 5% (Recurring)
- * Rest: Net Revenue (CEO)
+ * Paiement licence école (blocs de mois × 50 $).
+ * Commissions homogènes : 5 % agent + 5 % directeur de ville + 90 % net (via distributeGains).
  */
 export const recordSchoolSubscriptionPayment = async (merchantId: string, durationMonths: 1 | 3 | 6 | 12) => {
     const merchantRef = doc(db, "users", merchantId);
@@ -750,12 +878,11 @@ export const recordSchoolSubscriptionPayment = async (merchantId: string, durati
     if (!merchantSnap.exists()) throw new Error("École introuvable");
     const merchantData = merchantSnap.data() as UserProfile;
 
-    const amount = durationMonths * 50; // $50/month
+    const amount = durationMonths * PLAN_PRICES.school;
     const agentId = merchantData.agentId || merchantData.recruitedBy;
-    const city = merchantData.city || 'Unknown';
-    const originName = merchantData.businessName || merchantData.name || 'École';
+    const city = merchantData.city || "Unknown";
+    const originName = merchantData.businessName || merchantData.name || "École";
 
-    // Calculate new expiration date
     let currentExpiresDate = new Date();
     if (merchantData.subscriptionExpiresAt) {
         const existingExpires = merchantData.subscriptionExpiresAt.toDate();
@@ -763,70 +890,44 @@ export const recordSchoolSubscriptionPayment = async (merchantId: string, durati
             currentExpiresDate = existingExpires;
         }
     }
-    
-    // Add months
     currentExpiresDate.setMonth(currentExpiresDate.getMonth() + durationMonths);
 
-    // Commission Agent (5%)
-    const agentCommission = amount * 0.05;
+    const directorsQuery = query(
+        collection(db, "users"),
+        where("role", "==", "director"),
+        where("assignedCity", "==", city),
+        limit(1)
+    );
+    const directorsSnap = await getDocs(directorsQuery);
+    const directorId = !directorsSnap.empty ? directorsSnap.docs[0].id : null;
 
     await runTransaction(db, async (transaction) => {
-        // 1. Update Merchant/School status
         transaction.update(merchantRef, {
-            subscriptionStatus: 'active',
+            subscriptionStatus: "active",
             lastPaymentDate: serverTimestamp(),
-            subscriptionExpiresAt: currentExpiresDate, // Store as Date object, Firestore will handle it or use Timestamp.fromDate() but Date works in standard SDK
-            monthlySubscriptionAmount: 50 // Reference for reporting
+            subscriptionExpiresAt: currentExpiresDate,
+            monthlySubscriptionAmount: PLAN_PRICES.school,
         });
 
-        // 2. Record the payment for the Dashboard
         const paymentRef = doc(collection(db, "subscription_payments"));
         transaction.set(paymentRef, {
             merchantId,
             merchantName: originName,
-            amount: amount,
-            type: 'school_subscription',
-            city: city,
+            amount,
+            type: "school_subscription",
+            city,
             agentId: agentId || "Direct",
             timestamp: serverTimestamp(),
             durationMonths,
-            ceoShare: amount - agentCommission
+            ceoShare: parseFloat((amount * 0.9).toFixed(2)),
         });
-
-        // 3. Increment Agent Wallet if exists
-        if (agentId) {
-            const agentRef = doc(db, "users", agentId);
-            const agentSnap = await transaction.get(agentRef);
-            if (agentSnap.exists()) {
-                transaction.update(agentRef, {
-                    solde_actuel: increment(agentCommission),
-                    balance: increment(agentCommission),
-                    gains_totaux: increment(agentCommission)
-                });
-
-                // Create Transaction Log for Agent
-                const txRef = doc(collection(db, "transactions"));
-                transaction.set(txRef, {
-                    amount: agentCommission,
-                    type: 'subscription_commission_agent',
-                    status: 'COMPLETED',
-                    userId: agentId,
-                    merchantId,
-                    originName,
-                    originCity: city,
-                    description: `Commission (5%) Abonnement Scolaire - ${durationMonths} mois - ${originName}`,
-                    timestamp: serverTimestamp()
-                });
-            }
-        }
     });
+
+    await distributeGains(agentId || null, directorId || null, merchantId, originName, city, amount);
 };
 
 /**
- * Atomically record a subscription payment and distribute commissions
- * Agent: 10% (Recurring)
- * Director: 2% (Recurring)
- * CEO: Rest (Net Revenue)
+ * Abonnement marchand (Standard / Business / Industry / AVEC) — commissions homogènes via distributeGains : 5 % agent, 5 % directeur, 90 % net.
  */
 export const recordSubscriptionPayment = async (merchantId: string, amount: number) => {
     const merchantRef = doc(db, "users", merchantId);
@@ -858,9 +959,8 @@ export const recordSubscriptionPayment = async (merchantId: string, amount: numb
     const directorsSnap = await getDocs(directorsQuery);
     const directorId = !directorsSnap.empty ? directorsSnap.docs[0].id : null;
 
-    // PROTECTION: Plan-based pricing
-    const plan = (merchantData.plan_type || merchantData.selectedPlan || (merchantData.businessType === 'production' ? 'industry' : (merchantData.businessType === 'business' ? 'business' : 'standard'))) as keyof typeof PLAN_PRICES;
-    const calculatedPrice = amount || PLAN_PRICES[plan] || 2.00;
+    const plan = getMerchantPlan(merchantData);
+    const calculatedPrice = amount || getPlanPrice(plan);
 
     const originName = merchantData.businessName || merchantData.name || 'Merchant';
     const originCity = city || 'Unknown';
@@ -1215,72 +1315,94 @@ export const merchantDocToProfile = (snap: any): UserProfile => {
  * Règle stricte BIZAFLOW 5% / 5% / 90%
  * Utilise une transaction pour garantir la cohérence multi-comptes.
  */
-export const distributeGains = async (agentId: string | null, directorId: string | null, merchantId: string, originName: string, originCity: string, amount: number) => {
-    const partAgent = parseFloat((amount * 0.05).toFixed(2));
+/**
+ * Distribue les gains d'un paiement d'abonnement (ou réabonnement) :
+ *   5 % agent parrain · 5 % directeur de ville · 90 % net CEO.
+ * S'applique SYSTÉMATIQUEMENT sur chaque paiement validé par le CEO,
+ * qu'il s'agisse d'un premier abonnement ou d'un réabonnement.
+ *
+ * @param isRenewal  true = réabonnement (précise le libellé dans l'historique des transactions).
+ */
+export const distributeGains = async (
+    agentId: string | null,
+    directorId: string | null,
+    merchantId: string,
+    originName: string,
+    originCity: string,
+    amount: number,
+    isRenewal = false,
+) => {
+    const partAgent     = parseFloat((amount * 0.05).toFixed(2));
     const partDirecteur = parseFloat((amount * 0.05).toFixed(2));
-    const partCEO = parseFloat((amount - (partAgent + partDirecteur)).toFixed(2));
+    const partCEO       = parseFloat((amount - (partAgent + partDirecteur)).toFixed(2));
+
+    const labelType  = isRenewal ? 'Réabonnement' : 'Abonnement';
+    const statsField = isRenewal ? 'renewals_revenue' : 'new_subscriptions_revenue';
 
     try {
         await runTransaction(db, async (transaction) => {
-            // 1. Agent increment (solde_performance for gains)
+            // 1. Commission Agent (5 %)
             if (agentId) {
                 const agentRef = doc(db, "users", agentId);
                 transaction.update(agentRef, {
                     solde_performance: increment(partAgent),
-                    gains_totaux: increment(partAgent)
+                    gains_totaux:      increment(partAgent),
                 });
 
                 const agentTransRef = doc(collection(db, "transactions"));
                 transaction.set(agentTransRef, {
-                    userId: agentId,
-                    amount: partAgent,
-                    type: 'subscription_commission_agent',
+                    userId:      agentId,
+                    amount:      partAgent,
+                    type:        'subscription_commission_agent',
                     agentId,
                     merchantId,
-                    timestamp: serverTimestamp(),
-                    description: `Commission BIZAFLOW - ${originName}`
+                    isRenewal,
+                    timestamp:   serverTimestamp(),
+                    description: `Commission ${labelType} BIZAFLOW — ${originName} ($${amount.toFixed(2)})`,
                 });
             }
 
-            // 2. Director increment
+            // 2. Redevance Directeur de ville (5 %)
             if (directorId) {
                 const directorRef = doc(db, "users", directorId);
                 transaction.update(directorRef, {
                     solde_performance: increment(partDirecteur),
-                    gains_totaux: increment(partDirecteur)
+                    gains_totaux:      increment(partDirecteur),
                 });
 
                 const directorTransRef = doc(collection(db, "transactions"));
                 transaction.set(directorTransRef, {
-                    userId: directorId,
-                    amount: partDirecteur,
-                    type: 'subscription_commission_director',
+                    userId:      directorId,
+                    amount:      partDirecteur,
+                    type:        'subscription_commission_director',
                     directorId,
                     merchantId,
-                    timestamp: serverTimestamp(),
-                    description: `Redevance BIZAFLOW - ${originName}`
+                    isRenewal,
+                    timestamp:   serverTimestamp(),
+                    description: `Redevance ${labelType} BIZAFLOW — ${originName} ($${amount.toFixed(2)})`,
                 });
             }
 
-            // 3. Global Stats & CEO Record
+            // 3. Stats globales + recette CEO (90 %)
             const statsRef = doc(db, "stats", "global");
             transaction.set(statsRef, {
-                gross_revenue: increment(amount),
-                total_commissions_paid: increment(partAgent + partDirecteur),
-                revenus_nets_ceo: increment(partCEO)
+                gross_revenue:           increment(amount),
+                total_commissions_paid:  increment(partAgent + partDirecteur),
+                revenus_nets_ceo:        increment(partCEO),
+                [statsField]:            increment(amount),
             }, { merge: true });
 
             const ceoTransRef = doc(collection(db, "transactions"));
             transaction.set(ceoTransRef, {
-                amount: partCEO,
-                type: 'subscription_payment',
+                amount:      partCEO,
+                type:        'subscription_payment',
                 merchantId,
-                timestamp: serverTimestamp(),
-                description: `Recette CEO BIZAFLOW - ${originName} (${originCity})`
+                isRenewal,
+                timestamp:   serverTimestamp(),
+                description: `Recette CEO — ${labelType} ${originName} (${originCity}) $${amount.toFixed(2)}`,
             });
         });
 
-        console.log(`[BIZAFLOW] Transaction de distribution réussie: Agent(+${partAgent}), Dir(+${partDirecteur}), CEO(+${partCEO})`);
     } catch (error) {
         console.error("Erreur fatale lors de la distribution des gains:", error);
         throw error;
@@ -1720,7 +1842,15 @@ export const ceoApproveBranch = async (branchId: string) => {
 /** 
  * Record a new staff member and create official Auth account
  */
-export const recordStaff = async (staff: Omit<Staff, "id" | "createdAt" | "password"> & { role: 'Vendeur' | 'Gérant' | 'agent' | 'Enseignant' | 'Surveillant' | 'Comptable' | 'Directeur' | 'Proviseur adjoint' | 'Secrétaire' | 'Préfet des études' | 'Coordinateur' | 'Gardien de sécurité' | 'Bibliothécaire' | 'Laborantin' | 'Agent de maintenance', branchId: string }, customPassword?: string) => {
+const VALID_MICROFINANCE_STAFF_ROLES = new Set([
+    'mf_agency_manager',
+    'mf_credit_officer',
+    'mf_teller',
+    'mf_auditor',
+    'mf_accountant',
+]);
+
+export const recordStaff = async (staff: Omit<Staff, "id" | "createdAt" | "password"> & { role: 'Vendeur' | 'Gérant' | 'agent' | 'Enseignant' | 'Surveillant' | 'Comptable' | 'Directeur' | 'Proviseur adjoint' | 'Secrétaire' | 'Préfet des études' | 'Coordinateur' | 'Gardien de sécurité' | 'Bibliothécaire' | 'Laborantin' | 'Agent de maintenance', branchId: string; microfinanceRole?: string }, customPassword?: string) => {
     const email = staff.email;
     if (!email) throw new Error("L'adresse email est requise.");
     const password = customPassword || `Bizaflow@2026`;
@@ -1743,7 +1873,7 @@ export const recordStaff = async (staff: Omit<Staff, "id" | "createdAt" | "passw
         }
 
         const staffRef = doc(db, "staff", uid);
-        const staffData: any = {
+        const staffData = {
             ...staff,
             id: uid,
             email,
@@ -1753,14 +1883,8 @@ export const recordStaff = async (staff: Omit<Staff, "id" | "createdAt" | "passw
 
         // 2. Create entry in "users" collection for authentication logic
         // Use 'staff' for internal ERP routing, but 'agent' is also valid for specific UI roles
-        const roleRaw = (staff.role as any)?.toString?.() || "";
-        const roleCanonical = roleRaw.toLowerCase().trim();
-        const isSchoolStaff = staff.businessType === 'school';
-
-        const isStandardStaff = ['Vendeur', 'Gérant'].includes(roleRaw);
-        const userRole = isSchoolStaff
-            ? roleCanonical
-            : (roleRaw === 'agent' ? 'agent' : (isStandardStaff ? 'staff' : roleRaw));
+        const isStandardStaff = ['Vendeur', 'Gérant'].includes(staff.role);
+        const userRole = staff.role === 'agent' ? 'agent' : (isStandardStaff ? 'staff' : staff.role);
 
         const userRef = doc(db, "users", uid);
         const userData: any = {
@@ -1776,12 +1900,19 @@ export const recordStaff = async (staff: Omit<Staff, "id" | "createdAt" | "passw
         if (staff.businessType === 'school') {
             userData.businessType = 'school';
             userData.schoolId = staff.merchantId;
-            staffData.businessType = 'school';
-            staffData.schoolId = staff.merchantId;
-            // Persist canonical role, keep human label for display/audit
-            userData.roleLabel = roleRaw || null;
-            staffData.roleLabel = roleRaw || null;
-            staffData.role = roleCanonical;
+        }
+
+        const merchantSnap = await getDoc(doc(db, 'users', staff.merchantId));
+        const merchantData = merchantSnap.exists() ? (merchantSnap.data() as UserProfile) : null;
+        const merchantIsMf =
+            merchantData &&
+            (getMerchantPlan(merchantData) === 'microfinance' || merchantData.businessType === 'microfinance');
+        if (merchantIsMf) {
+            userData.businessType = 'microfinance';
+            userData.microfinanceSuspended = false;
+            if (staff.microfinanceRole && VALID_MICROFINANCE_STAFF_ROLES.has(staff.microfinanceRole)) {
+                userData.microfinanceRole = staff.microfinanceRole;
+            }
         }
 
         await setDoc(userRef, userData);
@@ -1799,14 +1930,8 @@ export const recordStaff = async (staff: Omit<Staff, "id" | "createdAt" | "passw
     }
 };
 
-export const fetchStaff = async (
-    merchantId: string,
-    opts?: { schoolId?: string }
-) => {
-    const staffCol = collection(db, "staff");
-    const q = opts?.schoolId
-        ? query(staffCol, where("schoolId", "==", opts.schoolId))
-        : query(staffCol, where("merchantId", "==", merchantId));
+export const fetchStaff = async (merchantId: string) => {
+    const q = query(collection(db, "staff"), where("merchantId", "==", merchantId));
     const snap = await getDocs(q);
     return snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Staff));
 };
@@ -1818,15 +1943,32 @@ export const updateStaff = async (staffId: string, updates: Partial<Staff>) => {
     try {
         const staffRef = doc(db, "staff", staffId);
         const userRef = doc(db, "users", staffId);
-        const finalUpdates = { ...updates, updatedAt: serverTimestamp() };
+        const staffPatch: Record<string, unknown> = { ...updates, updatedAt: serverTimestamp() };
+        if (updates.microfinanceRole !== undefined) {
+            if (updates.microfinanceRole === '') {
+                staffPatch.microfinanceRole = deleteField();
+            } else if (!VALID_MICROFINANCE_STAFF_ROLES.has(updates.microfinanceRole)) {
+                delete staffPatch.microfinanceRole;
+            }
+        }
 
         await Promise.all([
-            updateDoc(staffRef, finalUpdates),
+            updateDoc(staffRef, staffPatch),
             updateDoc(userRef, {
                 ...(updates.name && { name: updates.name }),
                 ...(updates.phone && { phone: updates.phone }),
                 ...(updates.role && { role: (updates.role === 'agent' ? 'agent' : (['Vendeur', 'Gérant'].includes(updates.role) ? 'staff' : updates.role)) }),
                 ...(updates.branchId && { branchId: updates.branchId }),
+                ...(updates.microfinanceRole !== undefined
+                    ? updates.microfinanceRole === ''
+                        ? { microfinanceRole: deleteField() }
+                        : VALID_MICROFINANCE_STAFF_ROLES.has(updates.microfinanceRole)
+                          ? { microfinanceRole: updates.microfinanceRole }
+                          : {}
+                    : {}),
+                ...(updates.microfinanceSuspended !== undefined
+                    ? { microfinanceSuspended: updates.microfinanceSuspended }
+                    : {}),
                 updatedAt: serverTimestamp()
             })
         ]);
@@ -1834,6 +1976,20 @@ export const updateStaff = async (staffId: string, updates: Partial<Staff>) => {
     } catch (err) {
         console.error("Error updating staff:", err);
         throw err;
+    }
+};
+
+/**
+ * Met à jour la dernière activité dashboard MF (best-effort, client).
+ */
+export const touchMicrofinanceLastActive = async (uid: string) => {
+    try {
+        await updateDoc(doc(db, "users", uid), {
+            mfLastActiveAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+        });
+    } catch {
+        /* ignore */
     }
 };
 
@@ -1881,9 +2037,8 @@ export async function approveUserProfile(uid: string) {
     if (!userSnap.exists()) throw new Error("Client introuvable");
     const userData = userSnap.data() as UserProfile;
 
-    // Plan-based pricing
-    const plan = (userData.plan_type || userData.selectedPlan || (userData.businessType === 'production' ? 'industry' : (userData.businessType === 'business' ? 'business' : 'standard'))) as keyof typeof PLAN_PRICES;
-    const expectedAmount = PLAN_PRICES[plan] || 2.00;
+    const plan = getMerchantPlan(userData);
+    const expectedAmount = getPlanPrice(plan);
     const amount = userData.totalDue || expectedAmount;
 
     // Security check: Don't allow validation of high-tier plans with low-tier prices
@@ -1982,7 +2137,6 @@ export const deleteMerchant = async (merchantId: string, callerRole: string) => 
     try {
         const merchantRef = doc(db, "users", merchantId);
         await deleteDoc(merchantRef);
-        console.log(`Merchant ${merchantId} deleted successfully.`);
 
         // Task 3: Suppression des transactions de commission associées
         const txQuery = query(
@@ -1992,7 +2146,6 @@ export const deleteMerchant = async (merchantId: string, callerRole: string) => 
         const txSnap = await getDocs(txQuery);
         const deletePromises = txSnap.docs.map(tDoc => deleteDoc(tDoc.ref));
         await Promise.all(deletePromises);
-        console.log(`Associated transactions for merchant ${merchantId} deleted.`);
 
     } catch (error: any) {
         console.error("Error deleting merchant:", error);
@@ -2178,9 +2331,59 @@ export const topupUserWallet = async (userId: string, amount: number, ceoId: str
 };
 
 
-export async function submitPaymentProof(uid: string, plan: 'standard' | 'business' | 'industry', proofUrl: string, amount: number) {
+// ---------------------------------------------------------------------------
+// Subscription discount configuration (CEO-managed)
+// Stored in Firestore at config/subscription_discounts
+// ---------------------------------------------------------------------------
 
+export interface SubscriptionDiscountTier {
+    months: 1 | 3 | 6 | 12;
+    discountPercent: number; // 0–100
+}
+
+export const DEFAULT_DISCOUNT_TIERS: SubscriptionDiscountTier[] = [
+    { months: 1,  discountPercent: 0  },
+    { months: 3,  discountPercent: 5  },
+    { months: 6,  discountPercent: 10 },
+    { months: 12, discountPercent: 15 },
+];
+
+export const getSubscriptionDiscounts = async (): Promise<SubscriptionDiscountTier[]> => {
+    const snap = await getDoc(doc(db, "config", "subscription_discounts"));
+    if (snap.exists()) {
+        const data = snap.data();
+        if (Array.isArray(data.tiers)) return data.tiers as SubscriptionDiscountTier[];
+    }
+    return DEFAULT_DISCOUNT_TIERS;
+};
+
+export const saveSubscriptionDiscounts = async (tiers: SubscriptionDiscountTier[]): Promise<void> => {
+    await setDoc(doc(db, "config", "subscription_discounts"), { tiers, updatedAt: serverTimestamp() });
+};
+
+/**
+ * Calcule le montant total après remise.
+ * prix_mensuel × mois × (1 - remise/100), arrondi à 2 décimales.
+ */
+export const calcSubscriptionAmount = (
+    monthlyPrice: number,
+    months: number,
+    discountPercent: number
+): number => {
+    return parseFloat((monthlyPrice * months * (1 - discountPercent / 100)).toFixed(2));
+};
+
+export async function submitPaymentProof(
+    uid: string,
+    plan: SubscriptionPlanKey,
+    proofUrl: string,
+    amount: number,
+    durationMonths: 1 | 3 | 6 | 12 = 1
+) {
     const userRef = doc(db, "users", uid);
+    const userSnap = await getDoc(userRef);
+    const userData = userSnap.exists() ? userSnap.data() : {};
+
     await updateDoc(userRef, {
         plan_type: plan,
         selectedPlan: plan,
@@ -2188,7 +2391,190 @@ export async function submitPaymentProof(uid: string, plan: 'standard' | 'busine
         paymentStatus: 'pending',
         totalDue: amount
     });
+
+    await addDoc(collection(db, "payment_requests"), {
+        userId: uid,
+        businessName: userData.businessName || userData.name || "Client",
+        amount,
+        durationMonths,
+        businessType: plan,
+        status: 'pending',
+        timestamp: serverTimestamp(),
+        proofUrl,
+    });
 }
+
+// ---------------------------------------------------------------------------
+// Plan upgrade (Standard → Business → Industry) with prorated credit
+// ---------------------------------------------------------------------------
+
+export const UPGRADE_PATHS: Partial<Record<SubscriptionPlanKey, SubscriptionPlanKey[]>> = {
+    standard: ['business', 'supermarket', 'industry'],
+    business: ['supermarket', 'industry'],
+    supermarket: ['industry'],
+};
+
+/**
+ * Returns the monetary credit for remaining days on the current plan.
+ * Uses a 30-day month for daily rate calculation.
+ */
+export const calcProrataCredit = (
+    currentPlanMonthlyPrice: number,
+    subscriptionExpiresAt: Date
+): number => {
+    const now = new Date();
+    const remainingMs   = Math.max(0, subscriptionExpiresAt.getTime() - now.getTime());
+    const remainingDays = remainingMs / (1000 * 3600 * 24);
+    const dailyRate     = currentPlanMonthlyPrice / 30;
+    return parseFloat((remainingDays * dailyRate).toFixed(2));
+};
+
+/**
+ * Submits an upgrade request.
+ * The CEO validates it; on validation the plan_type changes and expiry is set to today + durationMonths.
+ */
+export const submitUpgradeRequest = async (
+    uid: string,
+    currentPlan: SubscriptionPlanKey,
+    newPlan: SubscriptionPlanKey,
+    durationMonths: 1 | 3 | 6 | 12,
+    proofUrl: string,
+    discountPercent: number
+): Promise<void> => {
+    const userRef  = doc(db, "users", uid);
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists()) throw new Error("Utilisateur introuvable");
+    const userData = userSnap.data();
+
+    const currentMonthlyPrice = getPlanPrice(currentPlan);
+    const newMonthlyPrice     = getPlanPrice(newPlan);
+
+    const expiresAt    = userData.subscriptionExpiresAt?.toDate?.() ?? new Date();
+    const credit       = calcProrataCredit(currentMonthlyPrice, expiresAt);
+    const grossAmount  = calcSubscriptionAmount(newMonthlyPrice, durationMonths, discountPercent);
+    const amountToPay  = parseFloat(Math.max(0, grossAmount - credit).toFixed(2));
+
+    await updateDoc(userRef, {
+        paymentStatus: 'pending',
+        pendingUpgradePlan: newPlan,
+    });
+
+    await addDoc(collection(db, "payment_requests"), {
+        userId:       uid,
+        businessName: userData.businessName || userData.name || "Client",
+        requestType:  'upgrade',
+        businessType: currentPlan,
+        newPlan,
+        durationMonths,
+        creditAmount:  credit,
+        grossAmount,
+        amount:        amountToPay,
+        discountPercent,
+        status:       'pending',
+        timestamp:    serverTimestamp(),
+        proofUrl,
+    });
+};
+
+// ---------------------------------------------------------------------------
+// POS Sessions (plan Supermarket — Multi-caisses)
+// ---------------------------------------------------------------------------
+
+export interface POSSession {
+    id?: string;
+    merchantId: string;
+    cashierId: string;
+    cashierName: string;
+    posLabel: string;
+    openingFloat: number;
+    closingFloat?: number;
+    totalSales?: number;
+    totalCash?: number;
+    status: 'open' | 'closed';
+    openedAt: any;
+    closedAt?: any;
+    salesCount?: number;
+    notes?: string;
+}
+
+/** Ouvre une session de caisse (fond de départ). */
+export const openPOSSession = async (
+    merchantId: string,
+    cashierId: string,
+    cashierName: string,
+    posLabel: string,
+    openingFloat: number
+): Promise<string> => {
+    const ref = await addDoc(collection(db, 'pos_sessions'), {
+        merchantId,
+        cashierId,
+        cashierName,
+        posLabel,
+        openingFloat,
+        status: 'open',
+        openedAt: serverTimestamp(),
+        totalSales: 0,
+        salesCount: 0,
+    } satisfies Omit<POSSession, 'id'>);
+    return ref.id;
+};
+
+/** Ferme une session de caisse avec rapport. */
+export const closePOSSession = async (
+    sessionId: string,
+    closingFloat: number,
+    notes?: string
+): Promise<void> => {
+    const sessionRef = doc(db, 'pos_sessions', sessionId);
+    const snap = await getDoc(sessionRef);
+    if (!snap.exists()) throw new Error('Session introuvable');
+
+    await updateDoc(sessionRef, {
+        status: 'closed',
+        closingFloat,
+        notes: notes ?? '',
+        closedAt: serverTimestamp(),
+    });
+};
+
+/** Écoute en temps réel les sessions ouvertes d'un marchand. */
+export const subscribeActivePOSSessions = (
+    merchantId: string,
+    onChange: (sessions: POSSession[]) => void
+) => {
+    const q = query(
+        collection(db, 'pos_sessions'),
+        where('merchantId', '==', merchantId),
+        where('status', '==', 'open'),
+        orderBy('openedAt', 'desc')
+    );
+    return onSnapshot(q, snap =>
+        onChange(snap.docs.map(d => ({ id: d.id, ...d.data() } as POSSession)))
+    );
+};
+
+/** Récupère l'historique des sessions (ouvertes + fermées). */
+export const fetchPOSSessions = async (merchantId: string, max = 50): Promise<POSSession[]> => {
+    const q = query(
+        collection(db, 'pos_sessions'),
+        where('merchantId', '==', merchantId),
+        orderBy('openedAt', 'desc'),
+        limit(max)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as POSSession));
+};
+
+/** Met à jour les totaux d'une session après chaque vente (appelé depuis recordNewSale). */
+export const incrementPOSSessionTotals = async (
+    sessionId: string,
+    saleTotal: number
+): Promise<void> => {
+    await updateDoc(doc(db, 'pos_sessions', sessionId), {
+        totalSales: increment(saleTotal),
+        salesCount: increment(1),
+    });
+};
 
 /**
  * Internal Transfer between balances
@@ -3163,7 +3549,7 @@ export const settleSupplierDebt = async (refId: string, collectionName: 'assets'
     });
 };
 export const fetchJournalEntries = async (merchantId: string, month?: string) => {
-    let q = query(collection(db, "journal_comptable"), where("merchantId", "==", merchantId), orderBy("timestamp", "desc"));
+    const q = query(collection(db, "journal_comptable"), where("merchantId", "==", merchantId), orderBy("timestamp", "desc"));
     const snap = await getDocs(q);
     let entries = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as JournalEntry));
 
@@ -3181,7 +3567,6 @@ export const fetchJournalEntries = async (merchantId: string, month?: string) =>
  * Update the merchant's capital social and record it in general ledger
  */
 export const updateCapital = async (merchantId: string, amount: number) => {
-    console.log("Saving Capital:", { merchantId, amount });
     const merchantRef = doc(db, "merchants", merchantId);
     const userRef = doc(db, "users", merchantId); // Profile used by useAuth()
 
@@ -3240,3 +3625,4 @@ export const updateCapital = async (merchantId: string, amount: number) => {
 
 export { updateTransactionStatus, validateTransaction, requestDeposit };
 export default app;
+

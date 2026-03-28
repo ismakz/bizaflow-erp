@@ -180,7 +180,9 @@ export default function MemberDashboard({ user }: MemberDashboardProps) {
                         </div>
                         <div className="flex justify-between items-center bg-[#131720] p-3 rounded-xl border border-gray-800">
                             <span className="text-gray-400 text-sm">Fonds Social</span>
-                            <span className="text-white font-bold">${groupData.socialFund?.toFixed(2) || '0.00'}</span>
+                            <span className="text-white font-bold">
+                                ${(groupData.totalSocialFund ?? groupData.socialFund ?? 0).toFixed(2)}
+                            </span>
                         </div>
                         <div className="flex justify-between items-center bg-[#131720] p-3 rounded-xl border border-gray-800">
                             <span className="text-gray-400 text-sm">Valeur d'une part</span>

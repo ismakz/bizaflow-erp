@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Play, X, Search } from 'lucide-react';
 import { FaWhatsapp } from 'react-icons/fa';
 
-interface MediaItem {
+export interface MediaItem {
     id: string;
     url_media: string;
     titre: string;

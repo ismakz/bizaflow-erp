@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { recordNewSale, fetchMerchantProducts, Product, fetchStaff, fetchBranches, Staff, Branch, UserProfile } from "@/lib/firebase";
 import { ShoppingBag, X, Minus, Plus, AlertCircle, Loader2, TrendingUp, User, MapPin } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { useTranslation } from "@/lib/i18n-context";
+import LocalCurrencyAmountInputs from "@/components/dashboard/LocalCurrencyAmountInputs";
 
 interface NewSaleModalProps {
     merchantId: string;
@@ -54,6 +55,18 @@ export default function NewSaleModal({ merchantId, onClose, onSuccess }: NewSale
 
     const selectedProduct = products.find(p => p.id === selectedProductId);
 
+    // Auto-focus barcode input for Supermarket plan (scan rapide)
+    const barcodeInputRef = useRef<HTMLInputElement>(null);
+    const isSupermarket = user?.businessType === 'supermarket' ||
+        (user?.plan_type === 'supermarket') ||
+        ((user?.selectedPlan as string) === 'supermarket');
+
+    useEffect(() => {
+        if (isSupermarket && barcodeInputRef.current) {
+            barcodeInputRef.current.focus();
+        }
+    }, [isSupermarket, products]);
+
     useEffect(() => {
         const loadData = async () => {
             try {
@@ -62,23 +75,6 @@ export default function NewSaleModal({ merchantId, onClose, onSuccess }: NewSale
                     fetchStaff(merchantId),
                     fetchBranches(merchantId)
                 ]);
-
-                // --- DEBUG LOGS FOR DATA FLOW ---
-                console.log("=== DEBUG FLUX DE DONNÉES (VENTE) ===");
-                console.log(`MerchantID utilisé pour la requête: ${merchantId}`);
-                console.log(`Nombre total d'articles trouvés pour ce marchand : ${prods.length}`);
-                if (prods.length === 0) {
-                    console.error("⚠️ ERREUR : 0 articles récupérés. Vérifiez la casse de la collection Firestore (ex: 'products' vs 'Stocks') ou les règles de sécurité.");
-                } else {
-                    console.table(prods.map(p => ({
-                        nom: p.name,
-                        branchId: p.branchId || "AUCUN",
-                        qtePhysique: p.quantity,
-                        qteTransit: p.quantityInTransit || 0,
-                        type: p.type
-                    })));
-                }
-                console.log("=====================================");
 
                 setProducts(prods);
                 setStaff(sList);
@@ -399,8 +395,9 @@ export default function NewSaleModal({ merchantId, onClose, onSuccess }: NewSale
                                         <input
                                             type="text"
                                             id="search-input"
-                                            placeholder="Filtrer par nom ou code-barres..."
-                                            className="w-full bg-[#0A192F] border border-blue-900/30 rounded-xl px-4 py-3 text-white text-xs focus:ring-2 focus:ring-[#FF8C00] outline-none font-bold placeholder:text-gray-600 transition-all"
+                                            ref={barcodeInputRef}
+                                            placeholder={isSupermarket ? "Scanner code-barres..." : "Filtrer par nom ou code-barres..."}
+                                            className={`w-full bg-[#0A192F] border rounded-xl px-4 py-3 text-white text-xs focus:ring-2 outline-none font-bold placeholder:text-gray-600 transition-all ${isSupermarket ? 'border-emerald-500/40 focus:ring-emerald-500/40 focus:border-emerald-500' : 'border-blue-900/30 focus:ring-[#FF8C00]'}`}
                                             value={searchQuery}
                                             onChange={(e) => setSearchQuery(e.target.value)}
                                         />
@@ -584,14 +581,12 @@ export default function NewSaleModal({ merchantId, onClose, onSuccess }: NewSale
 
                             {paymentType === 'credit' && (
                                 <div className="space-y-4 animate-in slide-in-from-top-2 duration-300">
-                                    <div className="grid grid-cols-2 gap-4">
-                                        <div>
-                                            <label className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-2 block">Montant Versé ($)</label>
-                                            <input
-                                                type="number"
-                                                className="w-full bg-[#0A192F] border border-blue-900/30 rounded-xl px-4 py-3 text-white text-xs focus:ring-2 focus:ring-red-500/50 transition-all font-bold"
-                                                value={amountPaid}
-                                                onChange={(e) => setAmountPaid(e.target.value)}
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                        <div className="sm:col-span-1">
+                                            <LocalCurrencyAmountInputs
+                                                usdString={amountPaid}
+                                                onUsdStringChange={setAmountPaid}
+                                                className="[&_label]:text-gray-500 [&_input]:bg-[#0A192F] [&_input]:border-blue-900/30 [&_div.rounded-xl]:border-blue-900/20"
                                             />
                                         </div>
                                         <div>

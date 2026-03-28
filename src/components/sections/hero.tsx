@@ -2,79 +2,110 @@
 
 import { motion } from 'framer-motion';
 import Link from 'next/link';
+import { useTranslation } from '@/lib/i18n-context';
+import { useTheme } from '@/lib/theme-context';
+
+const DEFAULT_BRAND_SRC = '/bizaflow-hero-brand.png';
 
 interface HeroProps {
     title?: string;
     subtitle?: string;
+    brandImage?: string;
     bgImage?: string;
 }
 
-export const Hero = ({ title, subtitle, bgImage }: HeroProps) => {
+export const Hero = ({ title, subtitle, brandImage }: HeroProps) => {
+    const { t } = useTranslation();
+    const { theme } = useTheme();
+    const light = theme === 'light';
+    const brandSrc = brandImage || DEFAULT_BRAND_SRC;
+
+    const displayTitle = title?.trim() || t('landing_hero_title');
+    const displaySubtitle = subtitle?.trim() || t('landing_hero_subtitle');
+
     return (
-        <section className="relative pt-40 pb-20 px-6 overflow-hidden text-white text-center">
-            <div className="absolute inset-0 z-0 overflow-hidden">
+        <section
+            id="hero"
+            className={`relative pt-8 pb-16 md:pt-12 md:pb-20 px-4 sm:px-6 overflow-hidden text-center transition-colors duration-300 ${
+                light ? 'bg-slate-50 text-slate-900' : 'bg-black text-white'
+            }`}
+        >
+            <div className="max-w-5xl mx-auto relative z-10">
                 <motion.div
-                    initial={{ scale: 1.1, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 0.4 }}
-                    transition={{ duration: 1.5, ease: "easeOut" }}
-                    className="w-full h-full"
+                    initial={{ opacity: 0, y: 14 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.65, ease: 'easeOut' }}
+                    className={`w-full flex justify-center mb-8 md:mb-10 rounded-2xl ${light ? 'bg-white' : 'bg-black'}`}
                 >
-                    <img 
-                        src={bgImage || "/1.png"} 
-                        alt="Background" 
-                        className="w-full h-full object-cover"
+                    <img
+                        src={brandSrc}
+                        alt="Bizaflow"
+                        className="w-full max-w-[min(100%,42rem)] h-auto object-contain select-none block"
+                        width={1200}
+                        height={675}
+                        decoding="async"
+                        fetchPriority="high"
                     />
                 </motion.div>
-                <div className="absolute inset-0 bg-gradient-to-br from-[#0A192F] via-[#0A192F]/90 to-transparent" />
-                <div className="absolute inset-0 bg-[#0A192F]/40 backdrop-blur-[2px]" />
-            </div>
-
-            <div className="max-w-5xl mx-auto relative z-10">
-                <motion.span
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="inline-block px-4 py-2 rounded-full bg-[#14B8A6]/20 backdrop-blur-md border border-[#14B8A6]/30 text-[#14B8A6] text-[10px] md:text-xs font-black uppercase tracking-[0.3em] mb-8 shadow-lg shadow-black/20"
-                >
-                    GROW TOGETHER — BIZAFLOW
-                </motion.span>
 
                 <motion.h1
-                    initial={{ opacity: 0, y: 20 }}
+                    initial={{ opacity: 0, y: 18 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.1 }}
-                    className="text-5xl md:text-8xl font-black leading-none mb-10 uppercase tracking-tighter italic"
+                    transition={{ delay: 0.08, duration: 0.55 }}
+                    className={`text-3xl sm:text-4xl md:text-5xl lg:text-6xl xl:text-7xl font-black leading-[1.08] mb-6 md:mb-8 uppercase tracking-tighter italic ${
+                        light
+                            ? 'text-slate-900 drop-shadow-none'
+                            : 'text-white drop-shadow-[0_2px_24px_rgba(0,0,0,0.45)]'
+                    }`}
                 >
-                    {title || "Simplifiez votre commerce, multipliez vos profits."}
+                    {displayTitle}
                 </motion.h1>
 
                 <motion.p
-                    initial={{ opacity: 0, y: 20 }}
+                    initial={{ opacity: 0, y: 14 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.2 }}
-                    className="text-xl md:text-2xl text-gray-300 mb-12 max-w-3xl mx-auto font-bold opacity-80"
+                    transition={{ delay: 0.14 }}
+                    className={`text-base sm:text-lg md:text-xl mb-10 md:mb-12 max-w-2xl mx-auto font-semibold leading-relaxed ${
+                        light ? 'text-slate-600' : 'text-gray-400'
+                    }`}
                 >
-                    {subtitle || "La première plateforme de gestion intelligente adaptée au marché africain. Gérez vos ventes, stocks et production en un clic."}
+                    {displaySubtitle}
                 </motion.p>
 
                 <motion.div
-                    initial={{ opacity: 0, y: 20 }}
+                    initial={{ opacity: 0, y: 14 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.3 }}
-                    className="flex flex-col sm:flex-row justify-center gap-4"
+                    transition={{ delay: 0.2 }}
+                    className="flex flex-col sm:flex-row justify-center items-stretch sm:items-center gap-4 sm:gap-5"
                 >
-                    <Link href="/register" className="bg-[#14B8A6] text-white px-10 py-4 text-lg font-black uppercase tracking-widest rounded-2xl shadow-xl hover:scale-105 transition-all border-b-4 border-[#115E59]">
-                        S'inscrire Maintenant
+                    <Link
+                        href="/register"
+                        className="inline-flex justify-center items-center rounded-full bg-[#14B8A6] text-white px-8 sm:px-10 py-3.5 sm:py-4 text-xs sm:text-sm font-black uppercase tracking-[0.12em] shadow-[0_8px_32px_rgba(20,184,166,0.35)] hover:bg-[#0d9488] hover:scale-[1.02] transition-all border-b-4 border-[#0f766e]"
+                    >
+                        {t('landing_cta_try_free')}
                     </Link>
-                    <Link href="#features" className="px-10 py-4 border-2 border-white/20 text-white rounded-2xl text-lg font-black uppercase tracking-widest hover:bg-white/5 transition-all">
-                        Nos fonctionnalités
+                    <Link
+                        href="/#solutions"
+                        className={`inline-flex justify-center items-center rounded-full border-2 border-[#14B8A6] px-8 sm:px-10 py-3.5 sm:py-4 text-xs sm:text-sm font-black uppercase tracking-[0.12em] transition-all ${
+                            light ? 'text-[#0f766e] hover:bg-[#14B8A6]/10' : 'bg-transparent text-white hover:bg-[#14B8A6]/10'
+                        }`}
+                    >
+                        {t('landing_cta_see_demo')}
                     </Link>
                 </motion.div>
-            </div>
 
-            {/* Decorative background elements */}
-            <div className="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none opacity-20">
-                <div className="absolute -top-24 -left-24 w-96 h-96 bg-secondary rounded-full blur-3xl"></div>
-                <div className="absolute -bottom-24 -right-24 w-96 h-96 bg-primary rounded-full blur-3xl"></div>
+                <div
+                    className="relative mt-12 md:mt-16 h-20 w-full max-w-3xl mx-auto overflow-hidden pointer-events-none opacity-85"
+                    aria-hidden
+                >
+                    <div
+                        className={`absolute bottom-8 left-0 right-0 h-px blur-[0.5px] bg-gradient-to-r from-transparent to-transparent ${
+                            light ? 'via-slate-400/60' : 'via-white/50'
+                        }`}
+                    />
+                    <div className="absolute bottom-11 left-[8%] right-[12%] h-px bg-gradient-to-r from-transparent via-amber-400/70 to-transparent" />
+                    <div className="absolute bottom-5 left-[15%] right-[5%] h-[2px] bg-gradient-to-r from-transparent via-orange-400/60 to-transparent blur-[1px]" />
+                </div>
             </div>
         </section>
     );

@@ -41,7 +41,7 @@ export default function MerchantSubscription({ user, currentPrice, onPaymentSucc
                         <CreditCard size={22} className="text-[#FF8C00]" />
                         Mon Abonnement BIZAFLOW
                     </h2>
-                    <div className={`px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-2 border ${isPaid ? 'bg-green-500/10 text-green-500 border-green-500/30' : 'bg-red-500/10 text-red-500 border-red-500/30'
+                    <div className={`px-4 py-1 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-2 border transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] ${isPaid ? 'saas-led-success-bg' : 'bg-red-500/10 text-red-500 border-red-500/30'
                         }`}>
                         {isPaid ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
                         {isPaid ? 'Statut : Actif' : 'Statut : Expiré'}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { auth, db, UserProfile, fetchMerchantProducts, upsertProduct, deleteProduct, Product, fetchBranches, Branch } from "@/lib/firebase";
+import { auth, db, UserProfile, fetchMerchantProducts, upsertProduct, deleteProduct, Product, fetchBranches, Branch, getMerchantPlan } from "@/lib/firebase";
 import { onAuthStateChanged } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import Sidebar from "@/components/layout/sidebar";
@@ -23,9 +23,12 @@ export default function InventoryPage() {
 
     // Form state
     const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+    const isSupermarket = user ? (getMerchantPlan(user) === 'supermarket' || user.businessType === 'supermarket') : false;
+
     const [formData, setFormData] = useState({
         name: "",
         barcode: "",
+        aisle: "",
         type: "article" as "article" | "service",
         price: "",
         purchasePrice: "",
@@ -91,6 +94,7 @@ export default function InventoryPage() {
                 merchantId: user.uid,
                 name: formData.name,
                 barcode: formData.barcode || "",
+                aisle: formData.aisle || undefined,
                 type: formData.type,
                 price: parseFloat(formData.price),
                 purchasePrice: parseFloat(formData.purchasePrice || "0"),
@@ -105,7 +109,7 @@ export default function InventoryPage() {
             await loadProducts(user.uid);
             setIsAddModalOpen(false);
             setEditingProduct(null);
-            setFormData({ name: "", barcode: "", type: "article", price: "", purchasePrice: "", transportFees: "", quantity: "", initialQuantity: "", unite: "Pièce", alertLevel: "5", branchId: "", stockCategory: "marchandise" });
+            setFormData({ name: "", barcode: "", aisle: "", type: "article", price: "", purchasePrice: "", transportFees: "", quantity: "", initialQuantity: "", unite: "Pièce", alertLevel: "5", branchId: "", stockCategory: "marchandise" });
         } catch (err) {
             console.error("Save error:", err);
             alert(t('error'));
@@ -128,6 +132,7 @@ export default function InventoryPage() {
         setFormData({
             name: p.name,
             barcode: p.barcode || "",
+            aisle: p.aisle || "",
             type: p.type || 'article',
             price: p.price.toString(),
             purchasePrice: (p.purchasePrice || 0).toString(),
@@ -186,7 +191,7 @@ export default function InventoryPage() {
                         <button
                             onClick={() => {
                                 setEditingProduct(null);
-                                setFormData({ name: "", barcode: "", type: "article", price: "", purchasePrice: "", transportFees: "", quantity: "", initialQuantity: "", unite: "Pièce", alertLevel: "5", branchId: selectedBranchFilter === "all" ? "" : selectedBranchFilter, stockCategory: "marchandise" });
+                                setFormData({ name: "", barcode: "", aisle: "", type: "article", price: "", purchasePrice: "", transportFees: "", quantity: "", initialQuantity: "", unite: "Pièce", alertLevel: "5", branchId: selectedBranchFilter === "all" ? "" : selectedBranchFilter, stockCategory: "marchandise" });
                                 setIsAddModalOpen(true);
                             }}
                             className="bg-[#FF8C00] hover:bg-[#E67E00] text-white font-black px-6 py-3 rounded-2xl transition-all transform active:scale-95 shadow-lg flex items-center gap-2"
@@ -502,6 +507,18 @@ export default function InventoryPage() {
                                     value={formData.barcode}
                                     onChange={e => setFormData({ ...formData, barcode: e.target.value })}
                                 />
+
+                                {isSupermarket && (
+                                    <div className="mt-4">
+                                        <label className="block text-[10px] font-black text-emerald-400/70 uppercase tracking-widest mb-2">Rayon (Aisle)</label>
+                                        <input
+                                            className="w-full bg-[#0A192F] border border-emerald-500/30 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-emerald-500 outline-none font-bold placeholder:text-gray-700"
+                                            placeholder="Ex: Rayon 3 — Boissons, Épicerie..."
+                                            value={formData.aisle}
+                                            onChange={e => setFormData({ ...formData, aisle: e.target.value })}
+                                        />
+                                    </div>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-2 gap-4">
@@ -720,3 +737,4 @@ export default function InventoryPage() {
         </div>
     );
 }
+

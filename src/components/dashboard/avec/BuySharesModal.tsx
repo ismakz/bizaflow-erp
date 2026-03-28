@@ -10,9 +10,20 @@ interface BuySharesModalProps {
     groupId: string;
     merchantId: string;
     sharePrice: number;
+    /** Cotisation cas social obligatoire par transaction d’achat (versée au fonds social) */
+    casSocialPerSession?: number;
+    onSuccess?: (message: string) => void;
 }
 
-export default function BuySharesModal({ isOpen, onClose, groupId, merchantId, sharePrice }: BuySharesModalProps) {
+export default function BuySharesModal({
+    isOpen,
+    onClose,
+    groupId,
+    merchantId,
+    sharePrice,
+    casSocialPerSession = 0,
+    onSuccess,
+}: BuySharesModalProps) {
     const [members, setMembers] = useState<AvecMember[]>([]);
     const [selectedMember, setSelectedMember] = useState('');
     const [numberOfShares, setNumberOfShares] = useState<number | ''>('');
@@ -38,7 +49,9 @@ export default function BuySharesModal({ isOpen, onClose, groupId, merchantId, s
 
     if (!isOpen) return null;
 
-    const totalAmount = (Number(numberOfShares) || 0) * sharePrice;
+    const sharesSubtotal = (Number(numberOfShares) || 0) * sharePrice;
+    const socialAmount = casSocialPerSession > 0 ? casSocialPerSession : 0;
+    const totalAmount = sharesSubtotal + socialAmount;
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -63,29 +76,38 @@ export default function BuySharesModal({ isOpen, onClose, groupId, merchantId, s
                 }
 
                 const currentGroupData = groupDoc.data();
-                const newTotalSavings = (currentGroupData.totalSavings || 0) + totalAmount;
+                const newTotalSavings = (currentGroupData.totalSavings || 0) + sharesSubtotal;
+                const newSocial =
+                    (Number(currentGroupData.totalSocialFund) || 0) + socialAmount;
 
-                // 1. Update Group Total Savings
                 transaction.update(groupRef, {
-                    totalSavings: newTotalSavings
+                    totalSavings: newTotalSavings,
+                    totalSocialFund: newSocial,
+                    updatedAt: serverTimestamp(),
                 });
 
-                // 2. Record the Purchase
-                const purchaseRef = doc(collection(db, 'avec_share_purchases'));
+                const purchaseRef = doc(collection(db, "avec_share_purchases"));
                 transaction.set(purchaseRef, {
                     groupId,
                     merchantId,
                     memberId: selectedMember,
-                    memberName: memberData?.name || 'Inconnu',
+                    memberName: memberData?.name || "Inconnu",
                     numberOfShares: Number(numberOfShares),
-                    amountPaid: totalAmount,
-                    timestamp: serverTimestamp()
+                    sharePriceAtPurchase: sharePrice,
+                    amountPaid: sharesSubtotal,
+                    socialContributionAmount: socialAmount,
+                    totalPaid: totalAmount,
+                    timestamp: serverTimestamp(),
                 });
             });
 
-            // Reset and close
-            setSelectedMember('');
-            setNumberOfShares('');
+            setSelectedMember("");
+            setNumberOfShares("");
+            onSuccess?.(
+                socialAmount > 0
+                    ? `Achat enregistré (parts + cas social ${socialAmount.toFixed(2)} $).`
+                    : "Achat de parts enregistré avec succès."
+            );
             onClose();
 
         } catch (err: any) {
@@ -97,8 +119,8 @@ export default function BuySharesModal({ isOpen, onClose, groupId, merchantId, s
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-            <div className="bg-[#1C212E] w-full max-w-md rounded-2xl border border-blue-900/40 shadow-2xl animate-in fade-in zoom-in duration-200 overflow-hidden flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 interactive-saas">
+            <div className="glass-card w-full max-w-md rounded-2xl border border-white/10 shadow-2xl animate-in fade-in zoom-in duration-200 overflow-hidden flex flex-col">
                 <div className="flex items-center justify-between p-6 border-b border-blue-900/40 bg-gradient-to-r from-[#1C212E] to-[#1C212E]">
                     <h2 className="text-xl font-bold text-white flex items-center gap-3">
                         <ShoppingCart className="w-6 h-6 text-[#F59E0B]" />
@@ -171,8 +193,18 @@ export default function BuySharesModal({ isOpen, onClose, groupId, merchantId, s
                                     <span className="text-sm text-gray-400">Total des parts :</span>
                                     <span className="text-sm font-bold text-white">{numberOfShares || 0} part(s)</span>
                                 </div>
+                                {socialAmount > 0 ? (
+                                    <div className="flex justify-between items-center py-2 border-b border-white/5">
+                                        <span className="text-sm text-emerald-400/90">Cas social (obligatoire)</span>
+                                        <span className="text-sm font-bold text-emerald-300">
+                                            ${socialAmount.toFixed(2)}
+                                        </span>
+                                    </div>
+                                ) : null}
                                 <div className="flex justify-between items-center py-3">
-                                    <span className="text-sm text-gray-400 uppercase tracking-widest font-black">Montant Total à payer :</span>
+                                    <span className="text-sm text-gray-400 uppercase tracking-widest font-black">
+                                        Total à payer
+                                    </span>
                                     <span className="text-2xl font-black text-[#F59E0B]">${totalAmount.toFixed(2)}</span>
                                 </div>
                             </div>

@@ -6,20 +6,40 @@ import { collection, query, where, getDocs, orderBy } from "firebase/firestore";
 import CreateGroupModal from "./CreateGroupModal";
 import ManageMembersModal from "./ManageMembersModal";
 import BuySharesModal from "./BuySharesModal";
-import { 
-    PiggyBank, 
-    TrendingUp, 
-    Users, 
-    Activity, 
-    PlusCircle, 
-    ArrowUpRight, 
+import GrantCreditModal from "./GrantCreditModal";
+import RegisterFineModal from "./RegisterFineModal";
+import SessionSettingsModal from "./SessionSettingsModal";
+import CollectSocialFundModal from "./CollectSocialFundModal";
+import CloseSessionModal from "./CloseSessionModal";
+import {
+    PiggyBank,
+    TrendingUp,
+    Users,
+    Activity,
+    PlusCircle,
+    ArrowUpRight,
     ArrowDownRight,
-    Search,
     Clock,
     CheckCircle2,
     AlertCircle,
-    ArrowRight
+    ArrowRight,
+    Settings,
 } from "lucide-react";
+
+function formatExpectedRepaymentDate(val: unknown): string {
+    if (val == null) return "N/A";
+    const v = val as { seconds?: number; toDate?: () => Date };
+    if (typeof v.toDate === "function") {
+        try {
+            return v.toDate().toLocaleDateString("fr-FR");
+        } catch {
+            /* ignore */
+        }
+    }
+    if (typeof v.seconds === "number") return new Date(v.seconds * 1000).toLocaleDateString("fr-FR");
+    const d = new Date(val as string);
+    return Number.isNaN(d.getTime()) ? "N/A" : d.toLocaleDateString("fr-FR");
+}
 
 interface AvecDashboardProps {
     user: UserProfile;
@@ -33,7 +53,18 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [isManageMembersOpen, setIsManageMembersOpen] = useState(false);
     const [isBuySharesOpen, setIsBuySharesOpen] = useState(false);
+    const [isGrantCreditOpen, setIsGrantCreditOpen] = useState(false);
+    const [isFineModalOpen, setIsFineModalOpen] = useState(false);
+    const [isSessionSettingsOpen, setIsSessionSettingsOpen] = useState(false);
+    const [isCollectSocialOpen, setIsCollectSocialOpen] = useState(false);
+    const [isCloseSessionOpen, setIsCloseSessionOpen] = useState(false);
+    const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
     const [refreshKey, setRefreshKey] = useState(0);
+
+    const showToast = (msg: string, ok = true) => {
+        setToast({ msg, ok });
+        window.setTimeout(() => setToast(null), 4200);
+    };
 
     useEffect(() => {
         const fetchAvecData = async () => {
@@ -154,17 +185,32 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                     <p className="text-gray-400 text-sm">
                         {group?.name ? `Groupe : ${group.name}` : "Gérez l'épargne et les crédits de votre association"}
                     </p>
+                    {(group.casSocialPerSession ?? 0) > 0 ? (
+                        <p className="text-emerald-400/90 text-xs font-bold mt-1">
+                            Cas social actif : +{(group.casSocialPerSession ?? 0).toFixed(2)} $ par achat de parts
+                        </p>
+                    ) : null}
                 </div>
-                <div className="flex items-center gap-3">
-                    <button 
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setIsSessionSettingsOpen(true)}
+                        className="bg-slate-600/20 text-slate-300 hover:bg-slate-600/30 border border-white/10 px-3 py-2 rounded-xl font-bold transition-colors flex items-center gap-2 text-xs uppercase tracking-widest interactive-saas"
+                        title="Prix de la part & cas social"
+                    >
+                        <Settings className="w-4 h-4" /> Séance
+                    </button>
+                    <button
+                        type="button"
                         onClick={() => setIsManageMembersOpen(true)}
-                        className="bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 border border-blue-600/50 px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2 text-sm"
+                        className="bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 border border-blue-600/50 px-4 py-2 rounded-xl font-medium transition-colors flex items-center gap-2 text-sm interactive-saas"
                     >
                         <Users className="w-4 h-4" /> Gérer les membres
                     </button>
-                    <button 
+                    <button
+                        type="button"
                         onClick={() => setIsBuySharesOpen(true)}
-                        className="bg-[#F59E0B] text-black hover:bg-[#F59E0B]/90 px-4 py-2 rounded-lg font-bold transition-all transform hover:scale-105 shadow-lg shadow-[#F59E0B]/20 flex items-center gap-2 text-sm"
+                        className="bg-[#F59E0B] text-black hover:bg-[#F59E0B]/90 px-4 py-2 rounded-xl font-bold transition-all shadow-lg shadow-[#F59E0B]/20 flex items-center gap-2 text-sm interactive-saas"
                     >
                         <PlusCircle className="w-4 h-4" /> Acheter des Parts
                     </button>
@@ -174,7 +220,7 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
             {/* KPI Cards */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 {/* Epargne Totale */}
-                <div className="bg-[#1C212E] border border-blue-900/30 p-5 rounded-xl hover:border-blue-500/50 transition-colors relative overflow-hidden group">
+                <div className="glass-card p-5 rounded-xl hover:border-amber-500/30 transition-colors relative overflow-hidden group interactive-saas">
                     <div className="absolute -right-6 -top-6 w-24 h-24 bg-[#F59E0B]/10 rounded-full blur-xl group-hover:bg-[#F59E0B]/20 transition-all"></div>
                     <div className="flex items-center gap-4 relative z-10">
                         <div className="p-3 bg-gradient-to-br from-[#F59E0B]/20 to-[#F59E0B]/5 rounded-lg border border-[#F59E0B]/20">
@@ -190,7 +236,7 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                 </div>
 
                 {/* Fonds Social */}
-                <div className="bg-[#1C212E] border border-blue-900/30 p-5 rounded-xl hover:border-green-500/50 transition-colors relative overflow-hidden group">
+                <div className="glass-card p-5 rounded-xl hover:border-emerald-500/30 transition-colors relative overflow-hidden group interactive-saas">
                      <div className="absolute -right-6 -top-6 w-24 h-24 bg-green-500/10 rounded-full blur-xl group-hover:bg-green-500/20 transition-all"></div>
                     <div className="flex items-center gap-4 relative z-10">
                         <div className="p-3 bg-gradient-to-br from-green-500/20 to-green-500/5 rounded-lg border border-green-500/20">
@@ -206,7 +252,7 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                 </div>
 
                 {/* Crédits Actifs */}
-                <div className="bg-[#1C212E] border border-blue-900/30 p-5 rounded-xl hover:border-purple-500/50 transition-colors relative overflow-hidden group">
+                <div className="glass-card p-5 rounded-xl hover:border-purple-500/30 transition-colors relative overflow-hidden group interactive-saas">
                      <div className="absolute -right-6 -top-6 w-24 h-24 bg-purple-500/10 rounded-full blur-xl group-hover:bg-purple-500/20 transition-all"></div>
                     <div className="flex items-center gap-4 relative z-10">
                         <div className="p-3 bg-gradient-to-br from-purple-500/20 to-purple-500/5 rounded-lg border border-purple-500/20">
@@ -221,8 +267,8 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                     </div>
                 </div>
 
-                {/* Valeur de la Part (Example logic based on group, default 5) */}
-                <div className="bg-[#1C212E] border border-blue-900/30 p-5 rounded-xl hover:border-blue-500/50 transition-colors">
+                {/* Valeur de la Part */}
+                <div className="glass-card p-5 rounded-xl hover:border-sky-500/30 transition-colors interactive-saas">
                     <div className="flex items-center gap-4">
                         <div className="p-3 bg-gradient-to-br from-blue-500/20 to-blue-500/5 rounded-lg border border-blue-500/20">
                             <div className="w-6 h-6 flex items-center justify-center font-bold text-blue-400">$</div>
@@ -241,20 +287,30 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 
                 {/* Remboursements & Crédits (Takes 2 columns on large screens) */}
-                <div className="lg:col-span-2 bg-[#1C212E] border border-blue-900/30 rounded-xl p-6">
+                <div className="lg:col-span-2 glass-card rounded-xl p-6 interactive-saas">
                     <div className="flex items-center justify-between mb-6">
                         <h2 className="text-lg font-bold text-white flex items-center gap-2">
                             <TrendingUp className="w-5 h-5 text-gray-400" /> État des Remboursements
                         </h2>
-                        <button className="text-sm text-[#F59E0B] hover:underline font-medium">
-                            Nouveau Crédit
+                        <button
+                            type="button"
+                            onClick={() => setIsGrantCreditOpen(true)}
+                            className="text-sm text-[#F59E0B] hover:underline font-bold"
+                        >
+                            Nouveau crédit
                         </button>
                     </div>
 
                     {loans.length === 0 ? (
-                        <div className="text-center py-10 bg-[#131720] rounded-lg border border-dashed border-gray-700">
-                            <p className="text-gray-400">Aucun crédit actif pour le moment.</p>
-                            <button className="mt-3 text-[#F59E0B] text-sm hover:underline">Accorder un crédit</button>
+                        <div className="text-center py-10 bg-slate-900/30 rounded-xl border border-dashed border-white/10">
+                            <p className="text-gray-400">Aucun crédit enregistré pour le moment.</p>
+                            <button
+                                type="button"
+                                onClick={() => setIsGrantCreditOpen(true)}
+                                className="mt-4 px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 text-sm font-bold hover:bg-amber-500/30 transition-colors"
+                            >
+                                Accorder un crédit
+                            </button>
                         </div>
                     ) : (
                         <div className="overflow-x-auto">
@@ -272,16 +328,23 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                                     {loans.map((loan) => (
                                         <tr key={loan.id} className="border-b border-blue-900/10 hover:bg-[#131720]/50 transition-colors">
                                             <td className="px-4 py-3 font-medium text-white">{loan.memberName}</td>
-                                            <td className="px-4 py-3">{loan.totalToRepay.toLocaleString('fr-FR', { style: 'currency', currency: 'USD' })}</td>
+                                            <td className="px-4 py-3">
+                                                {(Number(loan.totalToRepay) || 0).toLocaleString("fr-FR", {
+                                                    style: "currency",
+                                                    currency: "USD",
+                                                })}
+                                            </td>
                                             <td className="px-4 py-3 font-semibold text-[#F59E0B]">
-                                                {loan.remainingAmount.toLocaleString('fr-FR', { style: 'currency', currency: 'USD' })}
+                                                {(Number(loan.remainingAmount) || 0).toLocaleString("fr-FR", {
+                                                    style: "currency",
+                                                    currency: "USD",
+                                                })}
                                             </td>
                                             <td className="px-4 py-3">
-                                                {/* Formatting timestamp logic here. Assuming expectedRepaymentDate is a string or timestamp */}
-                                                {loan.expectedRepaymentDate ? new Date(loan.expectedRepaymentDate.seconds ? loan.expectedRepaymentDate.toMillis() : loan.expectedRepaymentDate).toLocaleDateString('fr-FR') : 'N/A'}
+                                                {formatExpectedRepaymentDate(loan.expectedRepaymentDate as unknown)}
                                             </td>
                                             <td className="px-4 py-3">
-                                                {loan.status === 'active' && <span className="flex items-center gap-1 text-yellow-500 bg-yellow-500/10 px-2 py-1 rounded-full text-xs w-fit"><Clock className="w-3 h-3"/> Actif</span>}
+                                                {loan.status === 'active' && <span className="flex items-center gap-1 saas-led-success saas-led-success-bg px-2 py-1 rounded-full text-xs w-fit transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"><Clock className="w-3 h-3"/> Actif</span>}
                                                 {loan.status === 'repaid' && <span className="flex items-center gap-1 text-green-500 bg-green-500/10 px-2 py-1 rounded-full text-xs w-fit"><CheckCircle2 className="w-3 h-3"/> Remboursé</span>}
                                                 {loan.status === 'defaulted' && <span className="flex items-center gap-1 text-red-500 bg-red-500/10 px-2 py-1 rounded-full text-xs w-fit"><AlertCircle className="w-3 h-3"/> En Défaut</span>}
                                             </td>
@@ -294,13 +357,21 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                 </div>
 
                 {/* Réunion / Session Widget */}
-                <div className="bg-gradient-to-b from-[#1C212E] to-[#131720] border border-blue-900/30 rounded-xl p-6 relative overflow-hidden">
-                    {/* Decorative pattern */}
-                    <div className="absolute top-0 right-0 w-32 h-32 bg-[url('/pattern.svg')] opacity-5 pointer-events-none"></div>
+                <div className="glass-card rounded-xl p-6 relative overflow-hidden interactive-saas">
+                    <div className="absolute top-0 right-0 w-32 h-32 bg-[url('/pattern.svg')] opacity-5 pointer-events-none" />
 
-                    <h2 className="text-lg font-bold text-white mb-6 flex items-center gap-2">
-                         <Activity className="w-5 h-5 text-gray-400" /> Session Actuelle
-                    </h2>
+                    <div className="flex items-center justify-between gap-2 mb-6">
+                        <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                            <Activity className="w-5 h-5 text-gray-400" /> Session actuelle
+                        </h2>
+                        <button
+                            type="button"
+                            onClick={() => setIsFineModalOpen(true)}
+                            className="text-[10px] font-black uppercase tracking-widest text-red-300 bg-red-500/15 border border-red-500/30 px-2 py-1.5 rounded-lg hover:bg-red-500/25 shrink-0"
+                        >
+                            + Amende
+                        </button>
+                    </div>
                     
                     <div className="text-center py-6 bg-blue-900/10 rounded-lg border border-blue-500/20 mb-6">
                         <p className="text-gray-400 font-medium mb-1">Séance Hebd.</p>
@@ -311,17 +382,34 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
                     </div>
 
                     <div className="space-y-3">
-                        <button className="w-full bg-[#1C212E] hover:bg-white/5 border border-blue-900/30 text-white p-3 rounded-lg flex items-center justify-between transition-colors">
-                            <span className="flex items-center gap-2"><ArrowDownRight className="w-4 h-4 text-green-500"/> Encaisser Fonds Social</span>
+                        <button
+                            type="button"
+                            onClick={() => setIsCollectSocialOpen(true)}
+                            className="w-full bg-[#1C212E] hover:bg-white/5 border border-blue-900/30 text-white p-3 rounded-lg flex items-center justify-between transition-colors"
+                        >
+                            <span className="flex items-center gap-2">
+                                <ArrowDownRight className="w-4 h-4 text-green-500" /> Encaisser Fonds Social
+                            </span>
                             <ArrowRight className="w-4 h-4 text-gray-500" />
                         </button>
-                        <button className="w-full bg-[#1C212E] hover:bg-white/5 border border-blue-900/30 text-white p-3 rounded-lg flex items-center justify-between transition-colors">
-                            <span className="flex items-center gap-2"><ArrowUpRight className="w-4 h-4 text-red-500"/> Enregistrer Amende</span>
+                        <button
+                            type="button"
+                            onClick={() => setIsFineModalOpen(true)}
+                            className="w-full bg-slate-900/30 hover:bg-red-500/10 border border-white/10 text-white p-3 rounded-xl flex items-center justify-between transition-colors"
+                        >
+                            <span className="flex items-center gap-2 text-sm font-semibold">
+                                <ArrowUpRight className="w-4 h-4 text-red-400" />
+                                Enregistrer une amende
+                            </span>
                             <ArrowRight className="w-4 h-4 text-gray-500" />
                         </button>
                     </div>
 
-                    <button className="w-full mt-6 bg-red-500/10 hover:bg-red-500/20 text-red-400 font-medium p-3 rounded-lg border border-red-500/20 transition-colors">
+                    <button
+                        type="button"
+                        onClick={() => setIsCloseSessionOpen(true)}
+                        className="w-full mt-6 bg-red-500/10 hover:bg-red-500/20 text-red-400 font-medium p-3 rounded-lg border border-red-500/20 transition-colors"
+                    >
                         Clôturer la séance
                     </button>
                 </div>
@@ -331,22 +419,90 @@ export default function AvecDashboard({ user }: AvecDashboardProps) {
             {/* Modals */}
             {group && (
                 <>
-                    <ManageMembersModal 
+                    <ManageMembersModal
                         isOpen={isManageMembersOpen}
                         onClose={() => setIsManageMembersOpen(false)}
                         groupId={group.id}
                         merchantId={user.uid}
+                        sharePrice={group.sharePrice || 5}
                     />
-                    
-                    <BuySharesModal 
+
+                    <BuySharesModal
                         isOpen={isBuySharesOpen}
                         onClose={() => setIsBuySharesOpen(false)}
                         groupId={group.id}
                         merchantId={user.uid}
                         sharePrice={group.sharePrice || 5}
+                        casSocialPerSession={group.casSocialPerSession ?? 0}
+                        onSuccess={(m) => {
+                            showToast(m);
+                            setRefreshKey((k) => k + 1);
+                        }}
+                    />
+
+                    <GrantCreditModal
+                        isOpen={isGrantCreditOpen}
+                        onClose={() => setIsGrantCreditOpen(false)}
+                        group={group}
+                        merchantId={user.uid}
+                        onSuccess={(m) => {
+                            showToast(m);
+                            setRefreshKey((k) => k + 1);
+                        }}
+                    />
+
+                    <RegisterFineModal
+                        isOpen={isFineModalOpen}
+                        onClose={() => setIsFineModalOpen(false)}
+                        group={group}
+                        merchantId={user.uid}
+                        onSuccess={(m) => {
+                            showToast(m);
+                            setRefreshKey((k) => k + 1);
+                        }}
+                    />
+
+                    <SessionSettingsModal
+                        isOpen={isSessionSettingsOpen}
+                        onClose={() => setIsSessionSettingsOpen(false)}
+                        group={group}
+                        onSaved={() => setRefreshKey((k) => k + 1)}
+                        onSuccess={(m) => showToast(m)}
+                    />
+
+                    <CollectSocialFundModal
+                        isOpen={isCollectSocialOpen}
+                        onClose={() => setIsCollectSocialOpen(false)}
+                        group={group}
+                        merchantId={user.uid}
+                        onSuccess={(m) => {
+                            showToast(m);
+                            setRefreshKey((k) => k + 1);
+                        }}
+                    />
+
+                    <CloseSessionModal
+                        isOpen={isCloseSessionOpen}
+                        onClose={() => setIsCloseSessionOpen(false)}
+                        group={group}
+                        merchantId={user.uid}
+                        onSuccess={(m) => showToast(m)}
                     />
                 </>
             )}
+
+            {toast ? (
+                <div
+                    className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[calc(100%-2rem)] glass-card px-5 py-3 rounded-2xl border shadow-xl animate-in slide-in-from-bottom-4 duration-300 ${
+                        toast.ok
+                            ? "border-emerald-500/40 text-emerald-100"
+                            : "border-amber-500/40 text-amber-100"
+                    }`}
+                    role="status"
+                >
+                    <p className="text-sm font-bold text-center">{toast.msg}</p>
+                </div>
+            ) : null}
         </div>
     );
 }

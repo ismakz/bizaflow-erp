@@ -65,6 +65,16 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                                             const mData = merchantDoc.data();
                                             setEmployerName(mData.businessName || null);
                                         }
+                                    } else if (
+                                        userData.role === 'employee' &&
+                                        (userData.companyId || userData.hrInstitutionId)
+                                    ) {
+                                        const cid = userData.companyId || userData.hrInstitutionId!;
+                                        const instDoc = await getDoc(doc(db, 'users', cid));
+                                        if (instDoc.exists()) {
+                                            const mData = instDoc.data();
+                                            setEmployerName(mData.businessName || mData.name || null);
+                                        } else setEmployerName(null);
                                     } else if (userData.role === 'merchant' || userData.role === 'agent') {
                                         setEmployerName(userData.businessName || userData.name || null);
                                     }
@@ -106,9 +116,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }, []);
 
     const isMerchantApproved = profile?.role === 'merchant' ? profile.isApproved === true : true;
-    const isAbonnementActif = (profile?.role === 'CEO' || profile?.role === 'agent' || profile?.role === 'director')
-        ? true
-        : (profile?.status === 'ABONNEMENT ACTIF');
+    const isAbonnementActif =
+        profile?.role === 'CEO' ||
+        profile?.role === 'agent' ||
+        profile?.role === 'director' ||
+        profile?.role === 'employee'
+            ? true
+            : profile?.status === 'ABONNEMENT ACTIF';
 
     return (
         <AuthContext.Provider value={{

@@ -6,6 +6,7 @@ import { Footer } from "@/components/layout/footer";
 import { Send, UserPlus, CheckCircle, Loader2 } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { collection, addDoc, serverTimestamp, query, where, getDocs } from "firebase/firestore";
+import Link from "next/link";
 
 export default function ContactAgentPage() {
     const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -95,9 +96,9 @@ export default function ContactAgentPage() {
                             <p className="text-gray-400 font-bold mb-10 max-w-sm mx-auto leading-relaxed">
                                 Le Directeur de votre ville et le CEO Bizaflow étudient actuellement votre candidature. Vous recevrez une réponse très prochainement.
                             </p>
-                            <a href="/" className="inline-block bg-blue-500 text-white px-10 py-4 rounded-2xl font-black uppercase tracking-widest shadow-xl hover:scale-105 transition-all">
+                            <Link href="/" className="inline-block bg-blue-500 text-white px-10 py-4 rounded-2xl font-black uppercase tracking-widest shadow-xl hover:scale-105 transition-all">
                                 Retour à l'accueil
-                            </a>
+                            </Link>
                         </div>
                     ) : (
                         <>

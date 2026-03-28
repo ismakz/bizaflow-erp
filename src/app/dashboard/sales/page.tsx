@@ -14,12 +14,12 @@ export default function AgentSalesPage() {
     const [isSaleModalOpen, setIsSaleModalOpen] = useState(false);
 
     useEffect(() => {
-        if (profile?.businessType === 'school' || !!(profile as any)?.schoolId) {
+        if (profile?.businessType === 'school') {
             router.push('/dashboard');
         }
     }, [profile, router]);
 
-    if (!user || !profile || profile.businessType === 'school' || !!(profile as any)?.schoolId) return null;
+    if (!user || !profile || profile.businessType === 'school') return null;
 
     return (
         <div className="space-y-10 animate-in fade-in duration-700">

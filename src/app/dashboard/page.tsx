@@ -9,11 +9,13 @@ import GenerateInvite from "@/components/dashboard/GenerateInvite";
 import MasterDirectory from "@/components/dashboard/MasterDirectory";
 import ReferralShare from "@/components/dashboard/ReferralShare";
 import WeeklyReport from "@/components/dashboard/WeeklyReport";
+import { CollapsibleSection } from "@/components/ui/CollapsibleSection";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import MerchantSubscription from "@/components/dashboard/MerchantSubscription";
 import SchoolSubscription from "@/components/dashboard/school/SchoolSubscription";
 import NewSaleModal from "@/components/dashboard/NewSaleModal";
+import LocalCurrencyAmountInputs from "@/components/dashboard/LocalCurrencyAmountInputs";
 import ReceiptModal from "@/components/dashboard/ReceiptModal";
 import ClosingReportModal from "@/components/dashboard/ClosingReportModal";
 import WalletCard from "@/components/dashboard/WalletCard";
@@ -63,7 +65,10 @@ import {
     Smartphone,
     GraduationCap,
     BookOpen,
-    Percent
+    Percent,
+    Monitor,
+    Landmark,
+    UserCheck,
 } from "lucide-react";
 import { ACCOUNTS } from "@/lib/firebase";
 
@@ -78,6 +83,8 @@ import {
 } from "recharts";
 import { useAuth } from "@/lib/auth-context";
 import { useTranslation } from "@/lib/i18n-context";
+import { getDashboardSchoolContext, isSchoolLayoutRole } from "@/lib/dashboard-modules";
+import { getMicrofinanceInstitutionId, isMerchantInstitutionOwnerRole, isMicrofinancePlanUser } from "@/lib/microfinance-rbac";
 
 interface DashboardStats {
     agents?: number;
@@ -100,6 +107,8 @@ interface DashboardStats {
     effectifGlobal?: number;
     totalAttendu?: number;
     totalPercu?: number;
+    mfPendingKycCount?: number;
+    mfTotalMembers?: number;
 }
 
 interface GlobalStats {
@@ -227,8 +236,11 @@ export default function DashboardPage() {
             }
         }
 
-        const isMerchant = authProfile?.role === 'merchant' || authProfile?.role === 'staff';
-        const merchantId = authProfile?.role === 'merchant' ? authUser?.uid : authProfile?.merchantId;
+        const isMerchant =
+            isMerchantInstitutionOwnerRole(authProfile?.role) || authProfile?.role === 'staff';
+        const merchantId = isMerchantInstitutionOwnerRole(authProfile?.role)
+            ? authUser?.uid
+            : authProfile?.merchantId;
 
         let unsubTreasury: () => void = () => { };
 
@@ -251,12 +263,16 @@ export default function DashboardPage() {
     useEffect(() => {
         if (!authProfile) return;
         const roleLC = authProfile.role?.toLowerCase() || '';
+        if (roleLC === 'employee') {
+            router.replace('/dashboard/my-space');
+            return;
+        }
         if (['enseignant', 'titulaire', 'préfet des études', 'coordinateur'].includes(roleLC)) {
-            router.push('/dashboard/bulletins');
+            router.push('/dashboard/school/bulletins');
         } else if (['surveillant', 'gardien de sécurité'].includes(roleLC)) {
-            router.push('/dashboard/scan-qr');
+            router.push('/dashboard/school/scanner');
         } else if (['comptable', 'secrétaire'].includes(roleLC)) {
-            router.push('/dashboard/frais-scolaires');
+            router.push('/dashboard/school/frais-scolaires');
         }
     }, [authProfile, router]);
 
@@ -319,7 +335,6 @@ export default function DashboardPage() {
                 // HARD DEBUG: sum ALL transactions with positive amount (bypass commission type filter)
                 let finalGains = profile.gains_totaux || 0;
                 if (finalGains === 0) {
-                    console.log('HARD DEBUG - Recherche de TOUTE transaction positive pour UID:', profile.uid);
                     const transQuery = query(
                         collection(db, "transactions"),
                         where("userId", "==", profile.uid)
@@ -351,7 +366,7 @@ export default function DashboardPage() {
                     }, 0)
                 });
                 setRecruitedMerchants(merchantsDocs.map(d => ({ uid: d.id, ...d.data() } as any)));
-            } else if (profile.role === 'merchant' || profile.role === 'staff') {
+            } else if (isMerchantInstitutionOwnerRole(profile.role) || profile.role === 'staff') {
                 if (profile.recruitedBy) {
                     const agentSnap = await getDoc(doc(db, 'users', profile.recruitedBy));
                     if (agentSnap.exists()) {
@@ -459,7 +474,7 @@ export default function DashboardPage() {
                     .map(([name, qty]) => ({ name, qty }));
                 setTodayTopProducts(todayTop);
 
-                const stats = {
+                const stats: DashboardStats = {
                     totalVentes: sales.reduce((acc, s) => acc + s.total, 0),
                     ventesJour: todaySales.reduce((acc, s) => acc + s.total, 0),
                     cashJour: todaySales.reduce((acc, s) => acc + (s.amountPaid || 0), 0),
@@ -469,6 +484,27 @@ export default function DashboardPage() {
                     profitJour,
                     alertCount
                 };
+                if (isMicrofinancePlanUser(profile) && isMerchantInstitutionOwnerRole(profile.role)) {
+                    const mfInstId = getMicrofinanceInstitutionId(profile);
+                    if (mfInstId) {
+                        try {
+                            const mSnap = await getDocs(
+                                query(collection(db, 'mf_members'), where('institutionId', '==', mfInstId))
+                            );
+                            let mfPendingKyc = 0;
+                            mSnap.forEach((docSnap) => {
+                                const m = docSnap.data();
+                                const verified = m.kycVerified === true || m.kycStatus === 'verified';
+                                const rejected = m.kycStatus === 'rejected';
+                                if (!verified && !rejected) mfPendingKyc++;
+                            });
+                            stats.mfPendingKycCount = mfPendingKyc;
+                            stats.mfTotalMembers = mSnap.size;
+                        } catch (e) {
+                            console.error('MF members fetch (dashboard):', e);
+                        }
+                    }
+                }
                 setStats(stats);
             }
 
@@ -501,7 +537,7 @@ export default function DashboardPage() {
             setSystemSettings(settings);
             setNewPrice(settings.current_price.toString());
 
-            if (profile.role !== 'merchant') {
+            if (!isMerchantInstitutionOwnerRole(profile.role)) {
                 const txQuery = query(
                     collection(db, "transactions"),
                     where(profile.role === "director" ? "directorId" : "agentId", "==", profile.uid),
@@ -566,6 +602,8 @@ export default function DashboardPage() {
     if (!authProfile) return null;
     const user = authProfile;
     const isCEO = user.role?.toUpperCase() === 'CEO';
+    const showMicrofinancePilotageDashboard =
+        isMerchantInstitutionOwnerRole(user.role) && isMicrofinancePlanUser(user);
 
     if (user.role === 'member') {
         return <MemberDashboard user={user} />;
@@ -573,7 +611,7 @@ export default function DashboardPage() {
 
     const roleLC = user.role?.toLowerCase() || '';
     const isSchoolRoleLayout = ['enseignant', 'surveillant', 'comptable', 'secrétaire', 'directeur', 'proviseur adjoint', 'préfet des études', 'coordinateur', 'gardien de sécurité', 'bibliothécaire', 'laborantin', 'agent de maintenance'].includes(roleLC);
-    const isSchool = user.businessType === 'school' || isSchoolRoleLayout || roleLC === 'enseignant' || !!(user as any).schoolId;
+    const isSchool = user.businessType === 'school' || isSchoolRoleLayout || roleLC === 'enseignant';
     const isSchoolExpired = isSchool && (!user.subscriptionExpiresAt || user.subscriptionExpiresAt.toDate() <= new Date());
 
     if (isSchoolExpired) {
@@ -583,6 +621,8 @@ export default function DashboardPage() {
     if (user.businessType === 'avec') {
         return <AvecDashboard user={user} />;
     }
+
+    const isSupermarket = user.businessType === 'supermarket' || user.plan_type === 'supermarket';
 
     return (
         <div className="space-y-10 animate-in fade-in duration-700">
@@ -595,16 +635,28 @@ export default function DashboardPage() {
                     </div>
                     <div className="flex flex-col">
                         <h1 className="text-3xl font-black text-[#FFFFFF] tracking-tight">
-                            {isSchool ? 'Tableau de Bord Scolaire' : (user.role === 'merchant' ? t('dashboard_title_merchant') : (isCEO ? t('dashboard_title_ceo') : t('dashboard_title_default')))}
+                            {showMicrofinancePilotageDashboard
+                                ? t('dashboard_title_microfinance')
+                                : isMerchantInstitutionOwnerRole(user.role)
+                                  ? t('dashboard_title_merchant')
+                                  : isCEO
+                                    ? t('dashboard_title_ceo')
+                                    : t('dashboard_title_default')}
                         </h1>
                         <p className="text-[#E0E0E0] mt-2 font-medium">
-                            {isSchool ? `${shopName}` : (user.role === 'merchant' ? `${t('manage_sales_stock')} ${shopName}` : (isCEO ? `${t('total_ecosystem_management')} ${shopName}` : `${t('supervision_scope')} ${shopName}`))}
+                            {showMicrofinancePilotageDashboard
+                                ? `${t('dashboard_subtitle_microfinance')} ${shopName}`
+                                : isMerchantInstitutionOwnerRole(user.role)
+                                  ? `${t('manage_sales_stock')} ${shopName}`
+                                  : isCEO
+                                    ? `${t('total_ecosystem_management')} ${shopName}`
+                                    : `${t('supervision_scope')} ${shopName}`}
                         </p>
                     </div>
                 </div>
 
                 <div className="flex items-center gap-4">
-                    {user.role === 'merchant' && !isSchool && (
+                    {isMerchantInstitutionOwnerRole(user.role) && !isSchool && (
                         <div className="flex flex-wrap gap-4">
                             <button
                                 onClick={() => setIsClosingReportOpen(true)}
@@ -613,22 +665,33 @@ export default function DashboardPage() {
                                 <TrendingUp size={20} />
                                 {t('end_of_day')}
                             </button>
-                            <button
-                                onClick={() => setIsSaleModalOpen(true)}
-                                className="flex-1 md:flex-none bg-[#F59E0B] hover:bg-[#D97706] text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(245,158,11,0.3)] flex items-center justify-center gap-3"
-                            >
-                                <ShoppingBag size={20} />
-                                {t('new_sale')}
-                            </button>
+                            {showMicrofinancePilotageDashboard ? (
+                                <button
+                                    type="button"
+                                    onClick={() => router.push('/dashboard/microfinance/teller')}
+                                    className="flex-1 md:flex-none bg-[#F59E0B] hover:bg-[#D97706] text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(245,158,11,0.3)] flex items-center justify-center gap-3"
+                                >
+                                    <Landmark size={20} />
+                                    {t('mf_new_operation_btn')}
+                                </button>
+                            ) : (
+                                <button
+                                    onClick={() => setIsSaleModalOpen(true)}
+                                    className="flex-1 md:flex-none bg-[#F59E0B] hover:bg-[#D97706] text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(245,158,11,0.3)] flex items-center justify-center gap-3"
+                                >
+                                    <ShoppingBag size={20} />
+                                    {t('new_sale')}
+                                </button>
+                            )}
                         </div>
                     )}
                     {isSchool && (
                         <div className="flex flex-wrap gap-4 w-full">
                             <div className="flex-1 md:flex-none bg-indigo-900/20 text-indigo-400 font-extrabold px-6 py-4 rounded-2xl border border-indigo-500/30 flex items-center justify-center gap-3">
                                 <GraduationCap size={20} />
-                                <span>Session {roleLC === 'enseignant' ? 'Enseignant' : roleLC === 'surveillant' ? 'Surveillant' : 'Scolaire'} : Prêt pour l'encadrement {roleLC === 'enseignant' ? 'de votre classe' : 'de l\'établissement'}</span>
+                                <span>Session {user.role === 'Enseignant' ? 'Enseignant' : user.role === 'Surveillant' ? 'Surveillant' : 'Scolaire'} : Prêt pour l'encadrement {user.role === 'Enseignant' ? 'de votre classe' : 'de l\'établissement'}</span>
                             </div>
-                            {(['enseignant', 'surveillant', 'directeur'].includes(roleLC) || user.role === 'merchant') && (
+                            {(user.role === 'Enseignant' || user.role === 'Surveillant' || user.role === 'Directeur' || isMerchantInstitutionOwnerRole(user.role)) && (
                                 <button
                                     onClick={() => router.push('/dashboard/presence')}
                                     className="flex-1 md:flex-none bg-purple-600 hover:bg-purple-700 text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(147,51,234,0.3)] flex items-center justify-center gap-3"
@@ -637,7 +700,7 @@ export default function DashboardPage() {
                                     Enregistrer Présence
                                 </button>
                             )}
-                            {roleLC === 'enseignant' && (
+                            {user.role === 'Enseignant' && (
                                 <button
                                     onClick={() => router.push('/dashboard/bulletins')}
                                     className="flex-1 md:flex-none bg-[#F59E0B] hover:bg-[#D97706] text-white font-black px-8 py-4 rounded-2xl transition-all transform active:scale-95 shadow-[0_10px_30px_rgba(245,158,11,0.3)] flex items-center justify-center gap-3"
@@ -704,8 +767,8 @@ export default function DashboardPage() {
             )}
 
             {/* Director / Agent / Merchant / Staff Stats */}
-            {(user.role === "director" || user.role === "agent" || user.role === "merchant" || user.role === "staff") && (
-                <div className={`grid grid-cols-1 ${user.role === 'merchant' ? 'sm:grid-cols-2 md:grid-cols-4' : (user.role === 'staff' ? '' : 'sm:grid-cols-2 md:grid-cols-3')} gap-6 mb-12`}>
+            {(user.role === "director" || user.role === "agent" || isMerchantInstitutionOwnerRole(user.role) || user.role === "staff") && (
+                <div className={`grid grid-cols-1 ${isMerchantInstitutionOwnerRole(user.role) ? 'sm:grid-cols-2 md:grid-cols-4' : (user.role === 'staff' ? '' : 'sm:grid-cols-2 md:grid-cols-3')} gap-6 mb-12`}>
                     {user.role === "director" && (
                         <>
                             <StatCard title={`${t('agents')} ${user.assignedCity}`} value={stats?.agents || 0} icon={<Users size={24} />} color="border-l-blue-500" trend="+0" />
@@ -720,7 +783,7 @@ export default function DashboardPage() {
                             <StatCard title={t('my_commissions')} value={`${(user.gains_totaux || 0).toFixed(2)}$`} icon={<Wallet size={24} />} color="border-l-[#F59E0B]" trend="+0$" isGold={true} />
                         </>
                     )}
-                    {user.role === "merchant" && isSchool && (
+                    {isMerchantInstitutionOwnerRole(user.role) && isSchool && (
                         <>
                             <StatCard
                                 title="Effectif Global"
@@ -740,7 +803,34 @@ export default function DashboardPage() {
                             />
                         </>
                     )}
-                    {user.role === "merchant" && !isSchool && (
+                    {/* Supermarket stat cards */}
+                    {isMerchantInstitutionOwnerRole(user.role) && isSupermarket && (
+                        <>
+                            <StatCard
+                                title="Caisses Ouvertes"
+                                value={String(stats?.ventesJour ?? 0)}
+                                icon={<Monitor size={24} />}
+                                color="border-l-emerald-400"
+                                trend="Temps réel"
+                            />
+                            <StatCard
+                                title="Ventes du Jour"
+                                value={`$${(stats?.cashJour ?? 0).toFixed(2)}`}
+                                icon={<ShoppingBag size={24} />}
+                                color="border-l-emerald-500"
+                                trend="Toutes caisses"
+                            />
+                            <StatCard
+                                title="Alertes Stock Rayon"
+                                value={String(criticalProducts.length)}
+                                icon={<AlertCircle size={24} />}
+                                color="border-l-red-400"
+                                trend="Ruptures critiques"
+                            />
+                        </>
+                    )}
+
+                    {isMerchantInstitutionOwnerRole(user.role) && !isSchool && !isSupermarket && (
                         <>
                             <StatCard
                                 title={t('cash_main_label')}
@@ -758,14 +848,31 @@ export default function DashboardPage() {
                                 trend="552"
                                 isGold={true}
                             />
-                            <StatCard title={t('real_profit')} value={`${(stats?.profitJour || 0).toFixed(2)}$`} icon={<TrendingUp size={24} />} color="border-l-[#F59E0B]" trend="Aujourd'hui" isGold={true} />
                             <StatCard
-                                title={t('stock_alerts')}
-                                value={stats?.alertCount || 0}
-                                icon={<AlertCircle size={24} />}
-                                color={(stats?.alertCount || 0) > 0 ? "border-l-red-500" : "border-l-gray-500"}
-                                trend={(stats?.alertCount || 0) > 0 ? t('action_required') : t('ok_status')}
+                                title={showMicrofinancePilotageDashboard ? t('mf_real_profit') : t('real_profit')}
+                                value={`${(stats?.profitJour || 0).toFixed(2)}$`}
+                                icon={<TrendingUp size={24} />}
+                                color="border-l-[#F59E0B]"
+                                trend="Aujourd'hui"
+                                isGold={true}
                             />
+                            {showMicrofinancePilotageDashboard ? (
+                                <StatCard
+                                    title={t('mf_dashboard_kyc_pending')}
+                                    value={stats?.mfPendingKycCount ?? 0}
+                                    icon={<UserCheck size={24} />}
+                                    color={(stats?.mfPendingKycCount ?? 0) > 0 ? 'border-l-amber-500' : 'border-l-gray-500'}
+                                    trend={(stats?.mfPendingKycCount ?? 0) > 0 ? t('action_required') : t('mf_kyc_trend_ok')}
+                                />
+                            ) : (
+                                <StatCard
+                                    title={t('stock_alerts')}
+                                    value={stats?.alertCount || 0}
+                                    icon={<AlertCircle size={24} />}
+                                    color={(stats?.alertCount || 0) > 0 ? "border-l-red-500" : "border-l-gray-500"}
+                                    trend={(stats?.alertCount || 0) > 0 ? t('action_required') : t('ok_status')}
+                                />
+                            )}
                         </>
                     )}
                     {user.role === 'staff' && !isSchool && (
@@ -785,7 +892,7 @@ export default function DashboardPage() {
                             </button>
                         </div>
                     )}
-                    {isSchool && ['enseignant', 'surveillant', 'comptable', 'secrétaire', 'directeur', 'proviseur adjoint', 'préfet des études', 'coordinateur', 'gardien de sécurité', 'bibliothécaire', 'laborantin', 'agent de maintenance'].includes(user.role?.toLowerCase() || '') && (
+                    {isSchool && isSchoolRoleLayout && (
                         <div className="col-span-full bg-gradient-to-r from-[#112240] to-blue-900/10 p-12 rounded-[3rem] border border-blue-500/20 text-center animate-in zoom-in-95 duration-700">
                             <div className="w-24 h-24 bg-blue-500/10 rounded-full flex items-center justify-center mx-auto mb-6 border border-blue-500/20">
                                 <Users size={48} className="text-blue-400" />
@@ -1016,10 +1123,11 @@ export default function DashboardPage() {
                                 </div>
                             </section>
 
-                            <section className="bg-[#112240]/40 rounded-3xl border border-blue-900/20 backdrop-blur-sm p-8 shadow-xl">
-                                <h2 className="text-xl font-black flex items-center gap-3 text-white mb-8 border-b border-blue-900/10 pb-6">
-                                    <TrendingUp size={22} className="text-[#F59E0B]" /> {t('recurring_revenue')}
-                                </h2>
+                            <CollapsibleSection
+                                title={t('recurring_revenue')}
+                                icon={<TrendingUp size={16} className="text-amber-400" />}
+                                defaultOpen={true}
+                            >
                                 <div className="h-[300px] w-full p-6 bg-[#0A192F]/40 rounded-3xl border border-blue-900/10">
                                     <ResponsiveContainer width="100%" height="100%">
                                         <AreaChart data={chartData}>
@@ -1034,80 +1142,182 @@ export default function DashboardPage() {
                                         </AreaChart>
                                     </ResponsiveContainer>
                                 </div>
-                            </section>
+                            </CollapsibleSection>
 
-                            <WeeklyReport />
+                            <CollapsibleSection
+                                title={t('weekly_report') || 'Rapport Hebdomadaire'}
+                                icon={<TrendingUp size={16} />}
+                                defaultOpen={false}
+                            >
+                                <WeeklyReport />
+                            </CollapsibleSection>
                         </div>
                     ) : (
                         <div className="space-y-10">
-                            {user.role === 'merchant' && !isSchool && (
-                                <>
-                                    <section className="bg-gradient-to-br from-[#112240] to-blue-900/10 p-8 rounded-3xl border border-blue-500/20 shadow-2xl">
-                                        <h2 className="text-xl font-black text-white flex items-center gap-3 mb-8">
-                                            <TrendingUp size={22} className="text-[#F59E0B]" /> {t('sales_trend')}
+                            {/* Supermarket widgets */}
+                            {isMerchantInstitutionOwnerRole(user.role) && isSupermarket && (
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                    {/* Performance par Caissier */}
+                                    <section className="bg-gradient-to-br from-[#112240] to-emerald-900/10 p-6 rounded-3xl border border-emerald-500/20 shadow-2xl">
+                                        <h2 className="text-lg font-black text-white flex items-center gap-3 mb-5">
+                                            <Monitor size={20} className="text-emerald-400" /> Performance par Caissier
                                         </h2>
-                                        <div className="h-[300px] w-full p-6 bg-[#0A192F]/40 rounded-3xl border border-blue-900/10">
+                                        <a href="/dashboard/pos" className="flex items-center justify-center gap-2 w-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 font-black py-3 rounded-2xl text-xs uppercase tracking-widest border border-emerald-500/20 transition-all">
+                                            Voir les sessions Multi-POS →
+                                        </a>
+                                    </section>
+                                    {/* Alerte Stock Rayon */}
+                                    <section className="bg-gradient-to-br from-[#112240] to-red-900/10 p-6 rounded-3xl border border-red-500/20 shadow-2xl">
+                                        <h2 className="text-lg font-black text-white flex items-center gap-3 mb-5">
+                                            <AlertCircle size={20} className="text-red-400" /> Alertes Stock Rayon
+                                        </h2>
+                                        {criticalProducts.length === 0 ? (
+                                            <p className="text-gray-500 text-sm font-medium text-center py-4">Aucune alerte de rupture.</p>
+                                        ) : (
+                                            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                                {criticalProducts.slice(0, 6).map((p: any) => (
+                                                    <div key={p.id} className="flex items-center justify-between bg-[#0A192F] rounded-xl px-4 py-2.5 border border-red-500/10">
+                                                        <div>
+                                                            <p className="text-white font-black text-xs uppercase">{p.name}</p>
+                                                            {p.aisle && <p className="text-[10px] text-emerald-400 font-bold">{p.aisle}</p>}
+                                                        </div>
+                                                        <span className="text-red-400 font-black text-sm">{p.quantity} u.</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </section>
+                                </div>
+                            )}
+
+                            {isMerchantInstitutionOwnerRole(user.role) && !isSchool && !isSupermarket && (
+                                <>
+                                    <CollapsibleSection
+                                        title={showMicrofinancePilotageDashboard ? t('mf_operations_trend') : t('sales_trend')}
+                                        icon={<TrendingUp size={16} className="text-amber-400" />}
+                                        defaultOpen={true}
+                                    >
+                                    <div className="h-[300px] w-full p-6 bg-[#0A192F]/40 rounded-3xl border border-blue-900/10">
                                             <ResponsiveContainer width="100%" height="100%">
                                                 <AreaChart data={chartData}>
                                                     <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} />
                                                     <YAxis axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 10 }} />
                                                     <Tooltip contentStyle={{ backgroundColor: '#0A192F', border: 'none', borderRadius: '16px' }} />
-                                                    <Area type="monotone" dataKey="ventes" stroke="#F59E0B" fillOpacity={0.2} fill="#F59E0B" />
+                                                    <Area
+                                                        type="monotone"
+                                                        dataKey="ventes"
+                                                        name={showMicrofinancePilotageDashboard ? t('mf_chart_operations_series') : t('total_sales')}
+                                                        stroke="#F59E0B"
+                                                        fillOpacity={0.2}
+                                                        fill="#F59E0B"
+                                                    />
                                                 </AreaChart>
                                             </ResponsiveContainer>
                                         </div>
-                                    </section>
+                                    </CollapsibleSection>
 
-                                    <section className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                                        <SalesPieChart merchantId={user.uid} />
-                                        <div className="space-y-8">
-                                            <div className="bg-[#112240] p-8 rounded-3xl border border-blue-500/10 shadow-xl h-full">
-                                                <h3 className="text-white font-black text-sm uppercase tracking-widest mb-6">{t('top_items')}</h3>
-                                                <div className="space-y-4">
-                                                    {topProducts.map((p, i) => (
-                                                        <div key={i} className="flex items-center justify-between p-4 bg-[#0A192F] rounded-xl border border-blue-900/10">
-                                                            <span className="text-gray-300 font-bold text-xs">{p.name}</span>
-                                                            <span className="bg-blue-500/10 text-blue-400 px-3 py-1 rounded-lg text-[10px] font-black">{p.qty} {t('sold')}</span>
-                                                        </div>
-                                                    ))}
-                                                </div>
+                                    {showMicrofinancePilotageDashboard ? (
+                                        <CollapsibleSection
+                                            title={t('mf_dashboard_activity_title')}
+                                            icon={<Landmark size={16} className="text-violet-400" />}
+                                            defaultOpen={false}
+                                        >
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                                <Link
+                                                    href="/dashboard/microfinance/members"
+                                                    className="flex flex-col gap-2 p-6 rounded-2xl bg-[#0A192F]/80 border border-violet-500/20 hover:border-violet-400/50 transition-colors"
+                                                >
+                                                    <span className="text-[10px] font-black uppercase tracking-widest text-violet-400">{t('mf_quick_members')}</span>
+                                                    <span className="text-2xl font-black text-white">{stats?.mfTotalMembers ?? '—'}</span>
+                                                    <span className="text-[10px] text-gray-500 font-bold">{t('see_details')} →</span>
+                                                </Link>
+                                                <Link
+                                                    href="/dashboard/microfinance/teller"
+                                                    className="flex flex-col gap-2 p-6 rounded-2xl bg-[#0A192F]/80 border border-emerald-500/20 hover:border-emerald-400/50 transition-colors"
+                                                >
+                                                    <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">{t('mf_quick_teller')}</span>
+                                                    <span className="text-sm font-bold text-gray-300">{t('mf_new_operation_btn')}</span>
+                                                    <span className="text-[10px] text-gray-500 font-bold">{t('see_details')} →</span>
+                                                </Link>
+                                                <Link
+                                                    href="/dashboard/microfinance/loans"
+                                                    className="flex flex-col gap-2 p-6 rounded-2xl bg-[#0A192F]/80 border border-amber-500/20 hover:border-amber-400/50 transition-colors"
+                                                >
+                                                    <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">{t('mf_quick_loans')}</span>
+                                                    <span className="text-sm font-bold text-gray-300">{t('mf_quick_loans_sub')}</span>
+                                                    <span className="text-[10px] text-gray-500 font-bold">{t('see_details')} →</span>
+                                                </Link>
                                             </div>
-                                        </div>
-                                    </section>
-
-                                    <section className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                                        <div className="bg-[#112240] p-8 rounded-3xl border border-blue-500/10 shadow-xl">
-                                            <h3 className="text-white font-black text-sm uppercase tracking-widest mb-6">{t('pending_debts')}</h3>
-                                            <div className="space-y-4">
-                                                {pendingDebts.slice(0, 5).map((d, i) => (
-                                                    <div key={i} className="flex items-center justify-between p-4 bg-red-500/5 rounded-xl border border-red-500/10 group/debt">
-                                                        <div>
-                                                            <p className="text-white text-xs font-black">{d.clientName}</p>
-                                                            <p className="text-[10px] text-gray-500">{d.invoiceNumber}</p>
-                                                        </div>
-                                                        <div className="flex items-center gap-4">
-                                                            <span className="text-red-400 font-black text-sm">{d.amountRemaining.toFixed(2)}$</span>
-                                                            <button
-                                                                onClick={() => {
-                                                                    setSelectedDebt(d);
-                                                                    setSettleAmount(d.amountRemaining.toString());
-                                                                }}
-                                                                className="opacity-0 group-hover/debt:opacity-100 bg-green-500/10 hover:bg-green-500 text-green-400 hover:text-white px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all"
-                                                            >
-                                                                Valider
-                                                            </button>
+                                        </CollapsibleSection>
+                                    ) : (
+                                        <CollapsibleSection
+                                            title={t('top_items') || 'Top Produits & Répartition'}
+                                            icon={<ShoppingBag size={16} />}
+                                            defaultOpen={false}
+                                        >
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                                <SalesPieChart merchantId={user.uid} />
+                                                <div className="space-y-8">
+                                                    <div className="bg-[#112240] p-8 rounded-3xl border border-blue-500/10 shadow-xl h-full">
+                                                        <h3 className="text-white font-black text-sm uppercase tracking-widest mb-6">{t('top_items')}</h3>
+                                                        <div className="space-y-4">
+                                                            {topProducts.map((p, i) => (
+                                                                <div key={i} className="flex items-center justify-between p-4 bg-[#0A192F] rounded-xl border border-blue-900/10">
+                                                                    <span className="text-gray-300 font-bold text-xs">{p.name}</span>
+                                                                    <span className="bg-blue-500/10 text-blue-400 px-3 py-1 rounded-lg text-[10px] font-black">{p.qty} {t('sold')}</span>
+                                                                </div>
+                                                            ))}
                                                         </div>
                                                     </div>
-                                                ))}
+                                                </div>
                                             </div>
+                                        </CollapsibleSection>
+                                    )}
+
+                                    {!showMicrofinancePilotageDashboard && (
+                                    <CollapsibleSection
+                                        title={t('pending_debts')}
+                                        icon={<Wallet size={16} className="text-red-400" />}
+                                        defaultOpen={false}
+                                        badge={
+                                            pendingDebts.length > 0
+                                                ? <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-400 font-bold">{pendingDebts.length}</span>
+                                                : undefined
+                                        }
+                                    >
+                                        <div className="space-y-4">
+                                            {pendingDebts.slice(0, 5).map((d, i) => (
+                                                <div key={i} className="flex items-center justify-between p-4 bg-red-500/5 rounded-xl border border-red-500/10 group/debt">
+                                                    <div>
+                                                        <p className="text-white text-xs font-black">{d.clientName}</p>
+                                                        <p className="text-[10px] text-gray-500">{d.invoiceNumber}</p>
+                                                    </div>
+                                                    <div className="flex items-center gap-4">
+                                                        <span className="text-red-400 font-black text-sm">{d.amountRemaining.toFixed(2)}$</span>
+                                                        <button
+                                                            onClick={() => {
+                                                                setSelectedDebt(d);
+                                                                setSettleAmount(d.amountRemaining.toString());
+                                                            }}
+                                                            className="opacity-0 group-hover/debt:opacity-100 bg-green-500/10 hover:bg-green-500 text-green-400 hover:text-white px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-widest transition-all"
+                                                        >
+                                                            Valider
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
-                                    </section>
+                                    </CollapsibleSection>
+                                    )}
                                 </>
                             )}
 
                             {(user.role === 'agent' || user.role === 'director') && (
-                                <section className="bg-[#112240]/40 p-8 rounded-3xl border border-blue-500/10 shadow-xl">
-                                    <h2 className="text-xl font-black text-white mb-8">{t('recent_activities')}</h2>
+                                <CollapsibleSection
+                                    title={t('recent_activities')}
+                                    icon={<Wallet size={16} className="text-amber-400" />}
+                                    defaultOpen={false}
+                                >
                                     <div className="space-y-4">
                                         {transactions.map((tx, i) => (
                                             <div key={i} className="p-6 bg-[#0A192F] rounded-2xl border border-blue-900/10 flex items-center justify-between group hover:border-[#F59E0B]/30 transition-all">
@@ -1121,11 +1331,11 @@ export default function DashboardPage() {
                                             </div>
                                         ))}
                                     </div>
-                                </section>
+                                </CollapsibleSection>
                             )}
                             {user.role?.toLowerCase() === 'director' && <WeeklyReport cityFilter={user.assignedCity} />}
                             
-                            {isSchool && user.role !== 'merchant' && !['staff', 'agent'].includes(user.role as string) && (
+                            {isSchool && !isMerchantInstitutionOwnerRole(user.role) && !['staff', 'agent'].includes(user.role as string) && (
                                 <section className="bg-gradient-to-br from-[#112240] to-blue-900/10 p-12 rounded-[3rem] border border-blue-500/20 text-center animate-in zoom-in-95 duration-700 shadow-2xl">
                                     <div className="w-24 h-24 bg-blue-500/10 rounded-full flex items-center justify-center mx-auto mb-6 border border-blue-500/20 shadow-inner">
                                         {user.role === 'Enseignant' ? <BookOpen size={48} className="text-blue-400" /> : 
@@ -1138,7 +1348,7 @@ export default function DashboardPage() {
                                         <>
                                             <p className="text-gray-400 font-bold uppercase tracking-[0.2em] text-xs mb-10">Session Enseignant : Prêt pour l'encadrement de votre classe</p>
                                             <button
-                                                onClick={() => router.push('/dashboard/bulletins')}
+                                                onClick={() => router.push('/dashboard/school/bulletins')}
                                                 className="bg-blue-600 hover:bg-blue-500 text-white font-black px-12 py-6 rounded-3xl transition-all transform active:scale-95 shadow-[0_20px_50px_rgba(37,99,235,0.3)] flex items-center justify-center gap-4 mx-auto text-xl uppercase tracking-widest"
                                             >
                                                 <GraduationCap size={28} />
@@ -1151,7 +1361,7 @@ export default function DashboardPage() {
                                         <>
                                             <p className="text-gray-400 font-bold uppercase tracking-[0.2em] text-xs mb-10">Session Sécurité : Contrôle des accès et présences</p>
                                             <button
-                                                onClick={() => router.push('/dashboard/scan-qr')}
+                                                onClick={() => router.push('/dashboard/school/scanner')}
                                                 className="bg-blue-600 hover:bg-blue-500 text-white font-black px-12 py-6 rounded-3xl transition-all transform active:scale-95 shadow-[0_20px_50px_rgba(37,99,235,0.3)] flex items-center justify-center gap-4 mx-auto text-xl uppercase tracking-widest"
                                             >
                                                 <Smartphone size={28} />
@@ -1164,7 +1374,7 @@ export default function DashboardPage() {
                                         <>
                                             <p className="text-gray-400 font-bold uppercase tracking-[0.2em] text-xs mb-10">Session Financière : Gestion des frais scolaires</p>
                                             <button
-                                                onClick={() => router.push('/dashboard/frais-scolaires')}
+                                                onClick={() => router.push('/dashboard/school/frais-scolaires')}
                                                 className="bg-blue-600 hover:bg-blue-500 text-white font-black px-12 py-6 rounded-3xl transition-all transform active:scale-95 shadow-[0_20px_50px_rgba(37,99,235,0.3)] flex items-center justify-center gap-4 mx-auto text-xl uppercase tracking-widest"
                                             >
                                                 <Banknote size={28} />
@@ -1220,7 +1430,7 @@ export default function DashboardPage() {
             {isSaleModalOpen && (
                 <NewSaleModal
                     onClose={() => setIsSaleModalOpen(false)}
-                    merchantId={user.role === 'merchant' ? user.uid : (user.merchantId || '')}
+                    merchantId={isMerchantInstitutionOwnerRole(user.role) ? user.uid : (user.merchantId || '')}
                     onSuccess={async (saleData, alertMsg?: string) => {
                         setIsSaleModalOpen(false);
                         setLastSale(saleData);
@@ -1272,15 +1482,16 @@ export default function DashboardPage() {
 
                         <div className="space-y-4">
                             <div>
-                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1 mb-2">Montant Reçu ($)</label>
-                                <input
-                                    type="number"
-                                    className="w-full bg-[#0A192F] border border-blue-900/50 rounded-2xl p-4 text-white font-black outline-none focus:border-green-500 transition-all text-xl"
-                                    value={settleAmount}
-                                    onChange={e => setSettleAmount(e.target.value)}
-                                    max={selectedDebt.amountRemaining}
+                                <LocalCurrencyAmountInputs
+                                    usdString={settleAmount}
+                                    onUsdStringChange={setSettleAmount}
+                                    className="[&_label]:text-gray-400"
+                                    usdHint={
+                                        <span className="text-gray-500">
+                                            Reste à payer total : <b>{selectedDebt.amountRemaining.toFixed(2)} $</b>
+                                        </span>
+                                    }
                                 />
-                                <p className="text-[9px] text-gray-500 mt-2 ml-1">Reste à payer total: <b>{selectedDebt.amountRemaining.toFixed(2)}$</b></p>
                             </div>
 
                             <div>

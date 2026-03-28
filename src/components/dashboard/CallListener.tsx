@@ -12,6 +12,20 @@ export default function CallListener({ currentUser }: { currentUser: any }) {
     const [ringtone, setRingtone] = useState<HTMLAudioElement | null>(null);
     const [newMessageAlert, setNewMessageAlert] = useState<{ show: boolean, senderId: string, text: string } | null>(null);
 
+    const playRingtone = () => {
+        const audio = new Audio("https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3");
+        audio.loop = true;
+        audio.play().catch(e => console.error("Error playing audio:", e));
+        setRingtone(audio);
+    };
+
+    const stopRingtone = () => {
+        if (ringtone) {
+            ringtone.pause();
+            setRingtone(null);
+        }
+    };
+
     useEffect(() => {
         if (!currentUser?.uid) return;
 
@@ -96,21 +110,6 @@ export default function CallListener({ currentUser }: { currentUser: any }) {
             stopRingtone();
         };
     }, [currentUser?.uid]);
-
-    const playRingtone = () => {
-        const audio = new Audio("https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3");
-        audio.loop = true;
-        audio.play().catch(e => console.error("Error playing audio:", e));
-        setRingtone(audio);
-    };
-
-    const stopRingtone = () => {
-        if (ringtone) {
-            ringtone.pause();
-            ringtone.currentTime = 0;
-            setRingtone(null);
-        }
-    };
 
     const handleAccept = async () => {
         if (!incomingCall) return;

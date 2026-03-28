@@ -33,7 +33,18 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         // Initial load from localStorage
         const savedTheme = localStorage.getItem("theme-mode") as ThemeMode;
         if (savedTheme && ["dark", "light", "contrast"].includes(savedTheme)) {
-            setTheme(savedTheme);
+            // Keep initial UI in sync (avoid calling `setTheme` before declaration)
+            setThemeState(savedTheme);
+            localStorage.setItem("theme-mode", savedTheme);
+
+            const root = document.documentElement;
+            root.classList.remove("light-mode", "high-contrast-mode");
+
+            if (savedTheme === "light") {
+                root.classList.add("light-mode");
+            } else if (savedTheme === "contrast") {
+                root.classList.add("high-contrast-mode");
+            }
         }
         refreshAppearance();
     }, []);

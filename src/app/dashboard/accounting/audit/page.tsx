@@ -1053,7 +1053,6 @@ export default function AuditJournalPage() {
                                     <button onClick={() => setShowCapitalModal(false)} className="flex-1 py-4 text-gray-500 font-bold uppercase text-xs hover:text-white transition-colors">Annuler</button>
                                     <button
                                         onClick={async () => {
-                                            console.log("Submit Clicked:", capitalValue);
                                             try {
                                                 const amount = Number(capitalValue);
                                                 if (isNaN(amount)) {

@@ -18,6 +18,20 @@ export default function CallModal({ call, currentUser, onClose }: CallModalProps
     const [isVideoOff, setIsVideoOff] = useState(false);
     const [status, setStatus] = useState(call.status);
 
+    const handleHangup = async () => {
+        try {
+            await updateDoc(doc(db, "calls", call.id), {
+                status: 'ended',
+                endedAt: serverTimestamp()
+            });
+            if (jitsiApi) jitsiApi.dispose();
+            onClose();
+        } catch (err) {
+            console.error("Error hanging up:", err);
+            onClose();
+        }
+    };
+
     useEffect(() => {
         const callRef = doc(db, "calls", call.id);
         const unsubscribe = onSnapshot(callRef, (doc) => {
@@ -79,20 +93,6 @@ export default function CallModal({ call, currentUser, onClose }: CallModalProps
             document.body.removeChild(script);
         };
     }, []);
-
-    const handleHangup = async () => {
-        try {
-            await updateDoc(doc(db, "calls", call.id), {
-                status: 'ended',
-                endedAt: serverTimestamp()
-            });
-            if (jitsiApi) jitsiApi.dispose();
-            onClose();
-        } catch (err) {
-            console.error("Error hanging up:", err);
-            onClose();
-        }
-    };
 
     const toggleAudio = () => {
         if (jitsiApi) {

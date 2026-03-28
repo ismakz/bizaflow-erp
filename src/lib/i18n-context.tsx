@@ -1,12 +1,19 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { translations, Language, TranslationKey } from './translations';
+import { translations, Language, TranslationKey, SUPPORTED_LANGUAGES } from './translations';
+import { appLocaleTag, formatAppDate, formatAppDateTime, formatAppNumber } from './locale-format';
+
+function isSupportedLanguage(value: string | null): value is Language {
+    return value !== null && (SUPPORTED_LANGUAGES as string[]).includes(value);
+}
 
 interface LanguageContextType {
     language: Language;
     setLanguage: (lang: Language) => void;
-    t: (key: TranslationKey, params?: Record<string, any>) => string;
+    /** Balise BCP 47 pour `Intl` et `<html lang>`. */
+    localeTag: string;
+    t: (key: TranslationKey, params?: Record<string, unknown>) => string;
 }
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
@@ -15,25 +22,38 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const [language, setLanguageState] = useState<Language>('fr');
 
     useEffect(() => {
-        const savedLang = localStorage.getItem('app-language') as Language;
-        if (savedLang && (savedLang === 'fr' || savedLang === 'en')) {
+        const savedLang = localStorage.getItem('app-language');
+        if (isSupportedLanguage(savedLang)) {
             setLanguageState(savedLang);
         }
     }, []);
 
+    useEffect(() => {
+        document.documentElement.lang = appLocaleTag(language);
+    }, [language]);
+
     const setLanguage = (lang: Language) => {
         setLanguageState(lang);
         localStorage.setItem('app-language', lang);
-        document.documentElement.lang = lang;
     };
 
-    const t = (key: TranslationKey, params?: Record<string, any>): string => {
-        // @ts-ignore - indexing with key
-        let translation = translations[language][key] || key;
+    const localeTag = appLocaleTag(language);
+
+    const t = (key: TranslationKey, params?: Record<string, unknown>): string => {
+        const frTable = translations.fr as Record<string, string>;
+        const locTable = translations[language] as Record<string, string>;
+        let translation = locTable[key as string];
+        if (translation === undefined || translation === '') {
+            translation = frTable[key as string];
+        }
+        if (translation === undefined) {
+            translation = String(key);
+        }
 
         if (params) {
             Object.entries(params).forEach(([k, v]) => {
-                translation = translation.replace(`{{${k}}}`, v.toString());
+                if (v === undefined || v === null) return;
+                translation = translation.replace(`{{${k}}}`, String(v));
             });
         }
 
@@ -41,7 +61,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
 
     return (
-        <LanguageContext.Provider value={{ language, setLanguage, t }}>
+        <LanguageContext.Provider value={{ language, setLanguage, localeTag, t }}>
             {children}
         </LanguageContext.Provider>
     );
@@ -54,3 +74,16 @@ export const useTranslation = () => {
     }
     return context;
 };
+
+/** Formats date / nombre selon la langue d’affichage (USD, CDF, RWF inchangés en libellés `currency_*`). */
+export function useLocaleFormat() {
+    const { language, localeTag } = useTranslation();
+    return {
+        localeTag,
+        formatDate: (d: Date, options?: Intl.DateTimeFormatOptions) => formatAppDate(language, d, options),
+        formatDateTime: (d: Date, options?: Intl.DateTimeFormatOptions) =>
+            formatAppDateTime(language, d, options),
+        formatNumber: (value: number, options?: Intl.NumberFormatOptions) =>
+            formatAppNumber(language, value, options),
+    };
+}

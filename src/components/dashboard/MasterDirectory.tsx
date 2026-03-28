@@ -379,7 +379,16 @@ export default function MasterDirectory() {
                                                                                     <div className="flex flex-col">
                                                                                         <span className="text-[10px] text-gray-300 font-bold">{merchant.businessName || merchant.name}</span>
                                                                                         <div className="flex items-center gap-1.5">
-                                                                                            <span className={`text-[8px] px-1.5 py-0.5 rounded font-black uppercase border ${getMerchantPlan(merchant) === 'industry' ? 'bg-teal-500/10 text-teal-500 border-teal-500/20' : (getMerchantPlan(merchant) === 'business' ? 'bg-orange-500/10 text-orange-500 border-orange-500/20' : 'bg-blue-500/10 text-blue-400 border-blue-500/20')}`}>
+                                                                                            <span className={`text-[8px] px-1.5 py-0.5 rounded font-black uppercase border ${(() => {
+                                                                                                const p = getMerchantPlan(merchant);
+                                                                                                if (p === "microfinance")  return "bg-amber-500/15 text-amber-400 border-amber-500/40";
+                                                                                                if (p === "supermarket")   return "bg-emerald-500/10 text-emerald-400 border-emerald-500/20";
+                                                                                                if (p === "industry")      return "bg-teal-500/10 text-teal-500 border-teal-500/20";
+                                                                                                if (p === "business")      return "bg-orange-500/10 text-orange-500 border-orange-500/20";
+                                                                                                if (p === "school")        return "bg-rose-500/10 text-rose-400 border-rose-500/20";
+                                                                                                if (p === "avec")          return "bg-violet-500/10 text-violet-400 border-violet-500/20";
+                                                                                                return "bg-blue-500/10 text-blue-400 border-blue-500/20";
+                                                                                            })()}`}>
                                                                                                 {getMerchantPlan(merchant)}
                                                                                             </span>
                                                                                         </div>
